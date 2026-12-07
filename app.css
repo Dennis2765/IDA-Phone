@@ -84,3 +84,4 @@ textarea { min-height: 110px; font-family: Consolas, monospace; font-size: 13px;
 .help p { line-height: 1.45; }
 .ok { color: var(--green); font-weight: 700; } .bad { color: var(--red); font-weight: 700; }
 .cam[hidden] { display: none; }
+.tile .hevc { position: absolute; left: 6px; bottom: 6px; background: #b3261e; color: #fff; border-radius: 8px; padding: 2px 8px; font-size: 13px; font-weight: 700; }

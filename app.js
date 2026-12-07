@@ -2,8 +2,10 @@
    Dec 7 2026. Everything stays on this device (IndexedDB) until it is shared as an encrypted package. */
 (function () {
   'use strict';
-  var APP_VERSION = '1.0.0 (stage 1, Dec 7 2026)';
+  var APP_VERSION = '1.0.4 (stage 1, Dec 7 2026)';
   var MB = 1024 * 1024;
+  /* On a phone the main button is Share (email, Drive, Files...); on a computer it is Save, which asks for a folder. */
+  var IS_PHONE = /Android|iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
   var SIZES = [{ px: 0, name: 'Full size' }, { px: 2400, name: 'Large (2400 px)' }, { px: 1600, name: 'Medium (1600 px)' }, { px: 1024, name: 'Small (1024 px)' }];
   var DEFAULT_SETTINGS = {
     presets: [
@@ -219,7 +221,7 @@
       if (!g) return;
     }
     var prog = showProgress('Adding ' + plural(files.length, 'item') + '...');
-    var added = 0, dup = 0, bad = [];
+    var added = 0, dup = 0, bad = [], hevc = 0;
     for (var i = 0; i < files.length; i++) {
       var f = files[i];
       prog.set(i / files.length, 'Adding ' + (i + 1) + ' of ' + files.length + '...');
@@ -238,7 +240,8 @@
           catch (e) { bad.push(f.name + ': ' + errText(e)); continue; }
         } else {
           var vm = await IDAMedia.readVideoMeta(f);
-          it.date = vm.date || null; it.gps = vm.gps || null;
+          it.date = vm.date || null; it.gps = vm.gps || null; it.codec = vm.codec || '';
+          if (it.codec === 'hevc') hevc++;
           var vi = await IDAMedia.videoInfo(f);
           it.duration = vi.duration; it.width = vi.width; it.height = vi.height; it.thumb = vi.thumb;
         }
@@ -257,6 +260,7 @@
     if (added) msg.push(plural(added, 'item') + ' added');
     if (dup) msg.push(dup + ' already in this gathering, skipped');
     if (bad.length) msg.push(plural(bad.length, 'item') + ' could not be added');
+    if (hevc) setTimeout(function () { hevcNotice(hevc); }, 300);
     toast(msg.join(' · ') || 'Nothing added', bad.length ? 'Why' : null, function () {
       modal(function (s, done) {
         s.appendChild(h('h2', { text: 'Not added' }));
@@ -265,6 +269,15 @@
       });
     }, bad.length ? 9000 : 4500);
     route();
+  }
+  var HEVC_HELP = 'IDA on Windows cannot play these (HEVC, the iPhone\'s "High Efficiency" format), and opening one can close IDA. ' +
+    'For new videos, set the iPhone to Settings > Camera > Formats > Most Compatible. Remove this video from the gathering, or send it and keep it out of IDA\'s Documentation until IDA can play it.';
+  function hevcNotice(n) {
+    modal(function (s, done) {
+      s.appendChild(h('h2', { text: plural(n, 'video') + ' in a format IDA cannot play' }));
+      s.appendChild(h('p', { text: HEVC_HELP }));
+      s.appendChild(h('div', { class: 'btns' }, [h('button', { class: 'btn primary', text: 'OK', onclick: function () { done(); } })]));
+    });
   }
   function showProgress(text) {
     var bar = h('i'), label = h('div', { text: text });
@@ -295,6 +308,7 @@
       grid.appendChild(h('div', { class: 'tile' }, [
         it.thumb ? h('img', { src: blobUrl(it.thumb), alt: it.name }) : h('div', { class: 'nothumb', text: it.name }),
         it.kind === 'video' ? h('span', { class: 'vid', text: '▶ ' + dur(it.duration) }) : null,
+        it.codec === 'hevc' ? h('span', { class: 'hevc', text: 'IDA can\'t play' }) : null,
         g.sent ? null : h('button', { class: 'x', 'aria-label': 'Remove', text: '✕', onclick: (function (itemId) { return function () { removeItem(g.id, itemId); }; })(it.id) })]));
     }
     if (!g.sent) grid.appendChild(h('button', { class: 'tile add', text: '+ Add more', onclick: function () { openPicker(g.id); } }));
@@ -416,6 +430,17 @@
       warn.innerHTML = '';
       if (state.idaId !== id.home.appSourceId) warn.appendChild(h('div', { class: 'card warn small-text', text: 'This is not your home IDA. It will match people and places in its own import review.' }));
       var big = items.filter(function (x) { return x.kind === 'video'; }).reduce(function (a, b) { return a + b.size; }, 0);
+      var hv = items.filter(function (x) { return x.codec === 'hevc'; }).length;
+      if (hv) warn.appendChild(h('div', { class: 'card warn small-text' }, [h('b', { text: plural(hv, 'video') + ' in a format IDA cannot play. ' }), HEVC_HELP]));
+      if (!made && count > 1) {
+        var cloud = s.presets.filter(function (q) { return q.mb > p.mb; }).sort(function (a, b) { return b.mb - a.mb; })[0];
+        var why = items.filter(function (x) { return x.kind === 'video'; }).length ? 'Videos are sent at full size, so they fill packages fast. ' : '';
+        if (cloud) {
+          var n2 = IDAPhone.planSet(estimateSizes(items, cloud.px), Math.max(MB, cloud.mb * MB - 64 * 1024 - items.length * 1200)).length;
+          if (n2 < count) warn.appendChild(h('div', { class: 'card warn small-text' }, [why + p.name + ' makes ' + count + ' packages; ' + cloud.name + ' would make ' + plural(n2, 'package') + '. ',
+            h('button', { class: 'link small-text', style: 'min-height:0;padding:0', text: 'Use ' + cloud.name, onclick: function () { state.presetId = cloud.id; draw(); } })]));
+        }
+      }
       if (big > 600 * MB) warn.appendChild(h('div', { class: 'card warn small-text', text: 'The videos add up to ' + mb(big) + '. Making packages may be slow, and a phone can run short of memory with very large videos.' }));
       drawPackages();
     }
@@ -426,7 +451,17 @@
         return;
       }
       pkBox.appendChild(h('div', { class: 'label', text: 'Packages' }));
-      var shareOk = !!(navigator.share && navigator.canShare);
+      var shareOk = IS_PHONE && !!(navigator.share && navigator.canShare);
+      var allFiles = made.names.map(function (n, i) { return shareFiles[gid + ':' + (i + 1)]; }).filter(Boolean);
+      if (shareOk && made.count > 1 && allFiles.length === made.count && (function () { try { return navigator.canShare({ files: allFiles }); } catch (e) { return false; } })()) {
+        pkBox.appendChild(h('button', { class: 'btn primary', style: 'width:100%;margin-bottom:8px', text: 'Share all ' + made.count + ' packages at once',
+          onclick: async function () {
+            try { await navigator.share({ files: allFiles, title: g.name }); } catch (e) { if (e && e.name === 'AbortError') return; toast('Sharing all at once did not work here. Share them one by one.'); return; }
+            g = await get('gatherings', gid); made = g.made; made.shared = made.shared.map(function () { return true; }); await put('gatherings', g);
+            if (!g.sent) await markSent(false);
+            drawPackages();
+          } }));
+      }
       made.names.forEach(function (name, i) {
         var f = shareFiles[gid + ':' + (i + 1)];
         var canShareThis = shareOk && f && safeCanShare(f);
@@ -635,7 +670,7 @@
         await kvSet('identity', id);
         pairFile = new File([pk.bytes], safeName(name) + ' ' + stamp() + ' pairing.idaphone', { type: 'application/octet-stream' });
         resultBox.innerHTML = '';
-        var canShare = !!(navigator.share && navigator.canShare) && safeCanShare(pairFile);
+        var canShare = IS_PHONE && !!(navigator.share && navigator.canShare) && safeCanShare(pairFile);
         var sendBtn = h('button', { class: 'small primary', text: canShare ? 'Share pairing package' : 'Save pairing package', onclick: async function () {
           if (canShare) { try { await navigator.share({ files: [pairFile], title: pairFile.name }); } catch (e) { if (e.name !== 'AbortError') { if (!(await download(pairFile))) return; } else return; } }
           else if (!(await download(pairFile))) return;
