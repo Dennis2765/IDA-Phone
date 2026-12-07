@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1f5fa8">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="IDA Phone">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<title>IDA Phone</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div id="app">
+  <header id="top"></header>
+  <main id="view"></main>
+  <footer id="bottom"></footer>
+</div>
+<div id="toasts"></div>
+<div id="modal" hidden></div>
+<input type="file" id="picker" accept="image/*,video/*" multiple hidden>
+<noscript>IDA Phone needs JavaScript turned on.</noscript>
+<script src="lib/jszip.min.js"></script>
+<script src="lib/jsQR.js"></script>
+<script src="phonecore.js"></script>
+<script src="media.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

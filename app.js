@@ -1,0 +1,898 @@
+/* IDA Phone, stage 1: pair with IDA, gather pictures and videos, send them as packages IDA imports.
+   Dec 7 2026. Everything stays on this device (IndexedDB) until it is shared as an encrypted package. */
+(function () {
+  'use strict';
+  var APP_VERSION = '1.0.0 (stage 1, Dec 7 2026)';
+  var MB = 1024 * 1024;
+  var SIZES = [{ px: 0, name: 'Full size' }, { px: 2400, name: 'Large (2400 px)' }, { px: 1600, name: 'Medium (1600 px)' }, { px: 1024, name: 'Small (1024 px)' }];
+  var DEFAULT_SETTINGS = {
+    presets: [
+      { id: 'email', name: 'Email', mb: 15, px: 1600, builtIn: true },
+      { id: 'cloud', name: 'Cloud', mb: 250, px: 0, builtIn: true }
+    ],
+    defaultPreset: 'email', autoClearDays: 0
+  };
+
+  /* ================= storage ================= */
+  var dbp = null;
+  function db() {
+    if (dbp) return dbp;
+    dbp = new Promise(function (resolve, reject) {
+      var r = indexedDB.open('ida-phone', 1);
+      r.onupgradeneeded = function () {
+        var d = r.result;
+        d.createObjectStore('kv');
+        d.createObjectStore('gatherings', { keyPath: 'id' });
+        var it = d.createObjectStore('items', { keyPath: 'id' }); it.createIndex('g', 'gatheringId');
+        var pk = d.createObjectStore('packages', { keyPath: 'id' }); pk.createIndex('g', 'gatheringId');
+      };
+      r.onsuccess = function () { resolve(r.result); };
+      r.onerror = function () { reject(r.error || new Error('This browser will not let the app store anything.')); };
+    });
+    return dbp;
+  }
+  function req(r) { return new Promise(function (res, rej) { r.onsuccess = function () { res(r.result); }; r.onerror = function () { rej(r.error); }; }); }
+  async function store(name, mode) { return (await db()).transaction(name, mode || 'readonly').objectStore(name); }
+  async function kvGet(k) { return req((await store('kv')).get(k)); }
+  async function kvSet(k, v) { return req((await store('kv', 'readwrite')).put(v, k)); }
+  async function getAll(name) { return req((await store(name)).getAll()); }
+  async function get(name, key) { return req((await store(name)).get(key)); }
+  async function put(name, v) { return req((await store(name, 'readwrite')).put(v)); }
+  async function del(name, key) { return req((await store(name, 'readwrite')).delete(key)); }
+  async function byGathering(name, gid) { return req((await store(name)).index('g').getAll(gid)); }
+
+  async function identity() { return kvGet('identity'); }
+  async function settings() {
+    var s = await kvGet('settings');
+    if (!s) { s = JSON.parse(JSON.stringify(DEFAULT_SETTINGS)); await kvSet('settings', s); }
+    return s;
+  }
+  function presetOf(s, id) { return s.presets.filter(function (p) { return p.id === id; })[0] || s.presets[0]; }
+
+  /* ================= small helpers ================= */
+  function $(id) { return document.getElementById(id); }
+  function h(tag, attrs, kids) {
+    var e = document.createElement(tag);
+    if (attrs) Object.keys(attrs).forEach(function (k) {
+      var v = attrs[k];
+      if (v === undefined || v === null || v === false) return;
+      if (k === 'class') e.className = v;
+      else if (k === 'text') e.textContent = v;
+      else if (k.slice(0, 2) === 'on') e.addEventListener(k.slice(2), v);
+      else e.setAttribute(k, v === true ? '' : v);
+    });
+    (Array.isArray(kids) ? kids : kids === undefined ? [] : [kids]).forEach(function (c) {
+      if (c === null || c === undefined || c === false) return;
+      e.appendChild(typeof c === 'string' || typeof c === 'number' ? document.createTextNode(String(c)) : c);
+    });
+    return e;
+  }
+  function mb(bytes) { return bytes >= 100 * MB ? Math.round(bytes / MB) + ' MB' : (bytes / MB).toFixed(1) + ' MB'; }
+  function plural(n, one, many) { return n + ' ' + (n === 1 ? one : (many || one + 's')); }
+  function niceDate(iso) { var d = new Date(iso); return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }); }
+  function stamp() { var d = new Date(), p = function (n) { return ('0' + n).slice(-2); }; return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + p(d.getMinutes()); }
+  function safeName(s) { return String(s).replace(/[\\\/:*?"<>|]+/g, '').trim() || 'Phone'; }
+  function dur(s) { s = Math.round(s || 0); return Math.floor(s / 60) + ':' + ('0' + (s % 60)).slice(-2); }
+  function errText(e) { return e && e.message ? e.message : String(e); }
+  var urls = [];
+  function blobUrl(b) { var u = URL.createObjectURL(b); urls.push(u); return u; }
+  function freeUrls() { urls.forEach(function (u) { URL.revokeObjectURL(u); }); urls = []; }
+
+  function toast(text, actionText, action, ms) {
+    var t = h('div', { class: 'toast' }, [h('div', { class: 'grow', text: text })]);
+    var gone = false, close = function () { if (!gone) { gone = true; t.remove(); } };
+    if (actionText) t.appendChild(h('button', { text: actionText, onclick: function () { close(); action(); } }));
+    $('toasts').appendChild(t);
+    setTimeout(close, ms || 4500);
+    return close;
+  }
+  function modal(build) {
+    return new Promise(function (resolve) {
+      var m = $('modal'); m.innerHTML = ''; m.hidden = false;
+      var sheet = h('div', { class: 'sheet' });
+      var done = function (v) { m.hidden = true; m.innerHTML = ''; resolve(v); };
+      m.onclick = function (e) { if (e.target === m) done(null); };
+      build(sheet, done);
+      m.appendChild(sheet);
+      var f = sheet.querySelector('input,textarea'); if (f) setTimeout(function () { f.focus(); }, 50);
+    });
+  }
+  function ask(title, text, yes, danger) {
+    return modal(function (s, done) {
+      s.appendChild(h('h2', { text: title }));
+      if (text) s.appendChild(h('p', { class: 'muted', text: text }));
+      s.appendChild(h('div', { class: 'btns' }, [h('button', { class: 'btn', text: 'Cancel', onclick: function () { done(false); } }),
+        h('button', { class: 'btn primary' + (danger ? ' danger' : ''), text: yes, onclick: function () { done(true); } })]));
+    });
+  }
+  function askText(title, value, yes) {
+    return modal(function (s, done) {
+      var inp = h('input', { type: 'text', value: value || '', maxlength: 60 });
+      inp.addEventListener('keydown', function (e) { if (e.key === 'Enter') done(inp.value.trim() || null); });
+      s.appendChild(h('h2', { text: title })); s.appendChild(inp);
+      s.appendChild(h('div', { class: 'btns' }, [h('button', { class: 'btn', text: 'Cancel', onclick: function () { done(null); } }),
+        h('button', { class: 'btn primary', text: yes || 'OK', onclick: function () { done(inp.value.trim() || null); } })]));
+    });
+  }
+  function menu(title, items) {
+    return modal(function (s, done) {
+      s.appendChild(h('h2', { text: title }));
+      s.appendChild(h('div', { class: 'list' }, items.map(function (it) {
+        return h('button', { class: it.danger ? 'danger' : '', text: it.text, onclick: function () { done(null); it.run(); } });
+      })));
+      s.appendChild(h('div', { class: 'btns' }, [h('button', { class: 'btn', text: 'Close', onclick: function () { done(null); } })]));
+    });
+  }
+
+  /* ================= screens ================= */
+  var cleanup = null;
+  function setTop(left, title, right, onTitle) {
+    var t = $('top'); t.innerHTML = '';
+    t.appendChild(h('div', { class: 'l' }, left)); t.appendChild(h('h1', { text: title, class: onTitle ? 'tap' : null, onclick: onTitle }));
+    t.appendChild(h('div', { class: 'r' }, right));
+    document.title = title === 'IDA Phone' ? 'IDA Phone' : title + ' - IDA Phone';
+  }
+  function setBottom(kids) { var b = $('bottom'); b.innerHTML = ''; (kids || []).forEach(function (k) { if (k) b.appendChild(k); }); }
+  function back(to, text) { return h('button', { class: 'link', text: '◀ ' + (text || 'Back'), onclick: function () { go(to); } }); }
+  function go(hash) { if (location.hash === hash) route(); else location.hash = hash; }
+
+  async function route() {
+    if (cleanup) { try { cleanup(); } catch (e) { /* ignore */ } cleanup = null; }
+    freeUrls();
+    var parts = (location.hash.replace(/^#\/?/, '') || '').split('/');
+    var v = $('view'); v.innerHTML = ''; window.scrollTo(0, 0);
+    try {
+      if (parts[0] === 'g' && parts[1]) await screenGathering(parts[1]);
+      else if (parts[0] === 'send' && parts[1]) await screenSend(parts[1]);
+      else if (parts[0] === 'settings') await screenSettings();
+      else if (parts[0] === 'pair') await screenPair();
+      else if (parts[0] === 'help') screenHelp();
+      else await screenHome();
+    } catch (e) {
+      v.appendChild(h('div', { class: 'card warn' }, [h('b', { text: 'Something went wrong. ' }), errText(e)]));
+    }
+  }
+
+  /* ---------- 1. Home ---------- */
+  async function screenHome() {
+    var id = await identity(), gs = await getAll('gatherings');
+    setTop(null, 'IDA Phone', h('button', { class: 'link', text: 'Help', onclick: function () { go('#/help'); } }));
+    var v = $('view');
+    if (!id || !id.home) {
+      v.appendChild(h('div', { class: 'card soft' }, [h('h3', { text: 'Not paired yet' }),
+        h('div', { class: 'muted', text: 'Pair this phone with your IDA first, so packages can be made for it.' }),
+        h('p', {}, h('button', { class: 'small primary', text: 'Pair with an IDA', onclick: function () { go('#/pair'); } }))]));
+    } else {
+      var L = id.lists;
+      v.appendChild(h('div', { class: 'card soft' }, [h('h3', { text: 'Home IDA: ' + id.home.name }),
+        h('div', { class: 'muted small-text', text: L ? 'Lists from ' + niceDate(L.version) + ' · ' + plural(L.names.length, 'name') + ' · ' + plural(L.places.length, 'place')
+          : 'No lists file opened yet (needed later for people and places)' })]));
+    }
+    v.appendChild(h('div', { class: 'label', text: 'Gatherings' }));
+    gs.sort(function (a, b) { return (a.sent ? 1 : 0) - (b.sent ? 1 : 0) || (b.updated || '').localeCompare(a.updated || ''); });
+    if (!gs.length) v.appendChild(h('div', { class: 'empty', text: 'No gatherings yet. Tap New gathering to pick pictures and videos.' }));
+    for (var i = 0; i < gs.length; i++) {
+      var g = gs[i], first = g.items.length ? await get('items', g.items[0]) : null;
+      var c = countKinds(g, null);
+      var line = g.sent ? 'Sent ' + niceDate(g.sent.when) + ' to ' + g.sent.idaName + ' · ' + plural(g.sent.count, 'package')
+        : [c.pictures ? plural(c.pictures, 'picture') : '', c.videos ? plural(c.videos, 'video') : ''].filter(Boolean).join(' · ') || 'Empty';
+      v.appendChild(h('button', { class: 'gath' + (g.sent ? ' sent' : ''), onclick: (function (gid) { return function () { go('#/g/' + gid); }; })(g.id) }, [
+        first && first.thumb ? h('img', { src: blobUrl(first.thumb), alt: '' }) : h('div', { class: 'ph' }),
+        h('div', { class: 'grow' }, [h('b', { text: g.name }), h('span', { class: 'muted small-text', text: line })]),
+        h('span', { class: 'chev', text: '›' })]));
+    }
+    setBottom([h('div', { class: 'grow' }, [
+      h('button', { class: 'btn primary huge', style: 'width:100%', text: '+ New gathering', onclick: newGathering }),
+      h('div', { class: 'row', style: 'margin-top:12px' }, [h('button', { class: 'btn', text: 'Settings', onclick: function () { go('#/settings'); } })])])]);
+  }
+  function countKinds(g, itemsById) {
+    var c = { pictures: 0, videos: 0 };
+    (g.kinds || []).forEach(function (k) { if (k === 'video') c.videos++; else c.pictures++; });
+    return c;
+  }
+
+  /* ---------- picking ---------- */
+  var pickTarget = null;
+  function openPicker(gatheringId) {
+    pickTarget = gatheringId;
+    var p = $('picker'); p.value = ''; p.click();
+  }
+  function newGathering() { openPicker('NEW'); }
+  $('picker').addEventListener('change', function () {
+    var files = Array.prototype.slice.call(this.files || []), target = pickTarget;
+    this.value = '';
+    if (!files.length) return;
+    addFiles(target, files);
+  });
+
+  async function addFiles(target, files) {
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(function () {});
+    var g;
+    if (target === 'NEW') {
+      var now = new Date();
+      g = { id: IDAPhone.newGuid(), name: now.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) + ', ' +
+        now.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }), created: now.toISOString(), updated: now.toISOString(), items: [], kinds: [], shas: [] };
+      await put('gatherings', g);
+      location.hash = '#/g/' + g.id;
+    } else {
+      g = await get('gatherings', target);
+      if (!g) return;
+    }
+    var prog = showProgress('Adding ' + plural(files.length, 'item') + '...');
+    var added = 0, dup = 0, bad = [];
+    for (var i = 0; i < files.length; i++) {
+      var f = files[i];
+      prog.set(i / files.length, 'Adding ' + (i + 1) + ' of ' + files.length + '...');
+      try {
+        var cls = IDAMedia.classify(f);
+        if (cls.error) { bad.push(f.name + ': ' + cls.error); continue; }
+        var sha = await IDAMedia.sha256OfBlob(f);
+        g = await get('gatherings', g.id);
+        if (g.shas.indexOf(sha) >= 0) { dup++; continue; }
+        var it = { id: IDAPhone.newGuid(), gatheringId: g.id, kind: cls.kind, ext: cls.ext, name: f.name || ('item.' + cls.ext), type: f.type,
+          size: f.size, sha: sha, added: new Date().toISOString() };
+        if (cls.kind === 'picture') {
+          var ex = await IDAMedia.readExif(f);
+          it.orientation = ex.orientation || 1; it.date = ex.date || null; it.gps = ex.gps || null;
+          try { var pi = await IDAMedia.pictureInfo(f); it.width = pi.width; it.height = pi.height; it.thumb = pi.thumb; }
+          catch (e) { bad.push(f.name + ': ' + errText(e)); continue; }
+        } else {
+          var vm = await IDAMedia.readVideoMeta(f);
+          it.date = vm.date || null; it.gps = vm.gps || null;
+          var vi = await IDAMedia.videoInfo(f);
+          it.duration = vi.duration; it.width = vi.width; it.height = vi.height; it.thumb = vi.thumb;
+        }
+        it.blob = new Blob([f], { type: f.type || (cls.kind === 'video' ? 'video/mp4' : 'image/jpeg') });
+        await put('items', it);
+        g = await get('gatherings', g.id);
+        g.items.push(it.id); g.kinds.push(it.kind); g.shas.push(sha); g.updated = new Date().toISOString();
+        await dropPackages(g);
+        await put('gatherings', g);
+        added++;
+      } catch (e) { bad.push(f.name + ': ' + errText(e)); }
+    }
+    prog.close();
+    if (!g.items.length && target === 'NEW') { await del('gatherings', g.id); location.hash = '#/'; }
+    var msg = [];
+    if (added) msg.push(plural(added, 'item') + ' added');
+    if (dup) msg.push(dup + ' already in this gathering, skipped');
+    if (bad.length) msg.push(plural(bad.length, 'item') + ' could not be added');
+    toast(msg.join(' · ') || 'Nothing added', bad.length ? 'Why' : null, function () {
+      modal(function (s, done) {
+        s.appendChild(h('h2', { text: 'Not added' }));
+        bad.forEach(function (b) { s.appendChild(h('p', { text: b })); });
+        s.appendChild(h('div', { class: 'btns' }, [h('button', { class: 'btn primary', text: 'OK', onclick: function () { done(); } })]));
+      });
+    }, bad.length ? 9000 : 4500);
+    route();
+  }
+  function showProgress(text) {
+    var bar = h('i'), label = h('div', { text: text });
+    var t = h('div', { class: 'toast' }, [h('div', { class: 'grow' }, [label, h('div', { class: 'bar' }, bar)])]);
+    $('toasts').appendChild(t);
+    return { set: function (frac, txt) { bar.style.width = Math.round(frac * 100) + '%'; if (txt) label.textContent = txt; }, close: function () { t.remove(); } };
+  }
+
+  /* ---------- 2. Gathering ---------- */
+  async function screenGathering(gid) {
+    var g = await get('gatherings', gid);
+    if (!g) { go('#/'); return; }
+    var v = $('view');
+    setTop(back('#/'), g.name, h('button', { class: 'link big', text: '⋯', 'aria-label': 'More', onclick: function () { gatheringMenu(g); } }),
+      async function () { var n = await askText('Rename gathering', g.name, 'Rename'); if (n) { g = await get('gatherings', g.id); g.name = n; await put('gatherings', g); route(); } });
+    var c = countKinds(g);
+    if (g.sent) {
+      v.appendChild(h('div', { class: 'card good' }, [h('h3', { text: 'Sent ' + niceDate(g.sent.when) }),
+        h('div', { class: 'small-text', text: 'To ' + g.sent.idaName + ' · ' + plural(g.sent.count, 'package') + ' · ' + g.sent.presetName +
+          '. It is kept here until you clear it, in case a package goes astray.' })]));
+    }
+    v.appendChild(h('div', { class: 'row', style: 'margin-bottom:12px' }, [h('div', { class: 'grow muted', text:
+      [plural(c.pictures, 'picture'), plural(c.videos, 'video')].join(', ') })]));
+    var grid = h('div', { class: 'grid' });
+    for (var i = 0; i < g.items.length; i++) {
+      var it = await get('items', g.items[i]);
+      if (!it) continue;
+      grid.appendChild(h('div', { class: 'tile' }, [
+        it.thumb ? h('img', { src: blobUrl(it.thumb), alt: it.name }) : h('div', { class: 'nothumb', text: it.name }),
+        it.kind === 'video' ? h('span', { class: 'vid', text: '▶ ' + dur(it.duration) }) : null,
+        g.sent ? null : h('button', { class: 'x', 'aria-label': 'Remove', text: '✕', onclick: (function (itemId) { return function () { removeItem(g.id, itemId); }; })(it.id) })]));
+    }
+    if (!g.sent) grid.appendChild(h('button', { class: 'tile add', text: '+ Add more', onclick: function () { openPicker(g.id); } }));
+    v.appendChild(grid);
+    v.appendChild(h('p', { class: 'muted small-text', style: 'margin-top:16px', text: 'The ✕ removes an item from this gathering only, never from Photos.' }));
+    if (g.sent) setBottom([h('button', { class: 'btn', text: 'Clear gathering', onclick: function () { clearGathering(g); } }),
+      h('button', { class: 'btn primary', text: 'Share again', onclick: function () { go('#/send/' + g.id); } })]);
+    else setBottom([h('button', { class: 'btn', text: '+ Add', onclick: function () { openPicker(g.id); } }),
+      h('button', { class: 'btn primary', text: 'Send ›', disabled: !g.items.length, onclick: function () { go('#/send/' + g.id); } })]);
+  }
+  function gatheringMenu(g) {
+    var items = [{ text: 'Rename', run: async function () {
+      var n = await askText('Rename gathering', g.name, 'Rename');
+      if (n) { g = await get('gatherings', g.id); g.name = n; await put('gatherings', g); route(); }
+    } }];
+    if (!g.sent && g.items.length) items.push({ text: 'Send', run: function () { go('#/send/' + g.id); } });
+    items.push({ text: 'Clear gathering', danger: true, run: function () { clearGathering(g); } });
+    menu(g.name, items);
+  }
+  async function clearGathering(g) {
+    var ok = await ask('Clear ' + g.name + '?', g.sent ? 'It was sent ' + niceDate(g.sent.when) + '. The pictures stay in Photos.'
+      : 'It has not been sent. Its items leave this app; the pictures stay in Photos.', 'Clear', true);
+    if (!ok) return;
+    await deleteGathering(g.id);
+    go('#/');
+  }
+  async function deleteGathering(gid) {
+    var its = await byGathering('items', gid);
+    for (var i = 0; i < its.length; i++) await del('items', its[i].id);
+    var g = await get('gatherings', gid);
+    if (g) await dropPackages(g);
+    await del('gatherings', gid);
+  }
+  async function dropPackages(g) {
+    var pks = await byGathering('packages', g.id);
+    for (var i = 0; i < pks.length; i++) await del('packages', pks[i].id);
+    g.made = null;
+  }
+  var pendingRemovals = {};
+  async function removeItem(gid, itemId) {
+    var g = await get('gatherings', gid), at = g.items.indexOf(itemId);
+    if (at < 0) return;
+    var removed = { id: g.items[at], kind: g.kinds[at], sha: g.shas[at], at: at };
+    g.items.splice(at, 1); g.kinds.splice(at, 1); g.shas.splice(at, 1); g.updated = new Date().toISOString();
+    await dropPackages(g);
+    await put('gatherings', g);
+    var timer = setTimeout(function () { delete pendingRemovals[itemId]; del('items', itemId); }, 7000);
+    pendingRemovals[itemId] = timer;
+    route();
+    toast((removed.kind === 'video' ? 'Video' : 'Picture') + ' removed', 'Undo', async function () {
+      clearTimeout(timer); delete pendingRemovals[itemId];
+      var g2 = await get('gatherings', gid);
+      var pos = Math.min(removed.at, g2.items.length);
+      g2.items.splice(pos, 0, removed.id); g2.kinds.splice(pos, 0, removed.kind); g2.shas.splice(pos, 0, removed.sha);
+      await dropPackages(g2);
+      await put('gatherings', g2); route();
+    }, 6500);
+  }
+
+  /* ---------- 10. Send ---------- */
+  var EST = { 2400: 1.1 * MB, 1600: 0.55 * MB, 1024: 0.25 * MB };
+  function estimateSizes(items, px) {
+    return items.map(function (it) {
+      if (it.kind === 'video') return it.size;
+      if (!px) return it.ext === 'jpg' ? it.size : Math.round(it.size * 1.4);
+      var big = Math.max(it.width || 0, it.height || 0);
+      if (big && big <= px && it.ext === 'jpg') return it.size;
+      return Math.min(it.ext === 'jpg' ? it.size : Infinity, EST[px] || it.size);
+    });
+  }
+  var shareFiles = {};
+  async function screenSend(gid) {
+    var g = await get('gatherings', gid), id = await identity(), s = await settings();
+    if (!g) { go('#/'); return; }
+    setTop(back('#/g/' + gid), 'Send', null);
+    var v = $('view');
+    if (!id || !id.idas || !id.idas.length) {
+      v.appendChild(h('div', { class: 'card warn' }, [h('b', { text: 'Pair with an IDA first. ' }), 'Packages are locked so only that IDA can open them.']));
+      setBottom([h('button', { class: 'btn primary', text: 'Pair with an IDA', onclick: function () { go('#/pair'); } })]);
+      return;
+    }
+    var items = [];
+    for (var i = 0; i < g.items.length; i++) { var it = await get('items', g.items[i]); if (it) items.push(it); }
+    var made = g.made;   // {idaId, presetId, count, names, sizes, shared[]}
+    var state = { idaId: made ? made.idaId : (g.lastIdaId || id.home.appSourceId), presetId: made ? made.presetId : (g.lastPresetId || s.defaultPreset) };
+
+    // destination
+    v.appendChild(h('div', { class: 'label', text: 'Send to' }));
+    var sel = h('select', { disabled: !!made }, id.idas.map(function (d) {
+      var o = h('option', { value: d.appSourceId, text: d.name + (d.appSourceId === id.home.appSourceId ? ' (home)' : '') });
+      if (d.appSourceId === state.idaId) o.selected = true;
+      return o;
+    }));
+    sel.onchange = function () { state.idaId = sel.value; draw(); };
+    v.appendChild(sel);
+    // size presets
+    v.appendChild(h('div', { class: 'label', text: 'Package size' }));
+    var seg = h('div', { class: 'seg' });
+    v.appendChild(seg);
+    var summary = h('div', { class: 'card soft', style: 'margin-top:14px' });
+    var warn = h('div');
+    var pkBox = h('div');
+    v.appendChild(summary); v.appendChild(warn); v.appendChild(pkBox);
+
+    function draw() {
+      var p = presetOf(s, state.presetId);
+      seg.innerHTML = '';
+      s.presets.forEach(function (q) {
+        seg.appendChild(h('button', { class: q.id === p.id ? 'on' : '', text: q.name + ' ' + q.mb + 'MB', disabled: !!made,
+          onclick: function () { state.presetId = q.id; draw(); } }));
+      });
+      var c = countKinds(g), sizes = estimateSizes(items, p.px), total = sizes.reduce(function (a, b) { return a + b; }, 0);
+      var count = made ? made.count : IDAPhone.planSet(sizes, Math.max(MB, p.mb * MB - 64 * 1024 - items.length * 1200)).length;
+      var pxName = (SIZES.filter(function (z) { return z.px === p.px; })[0] || SIZES[0]).name;
+      summary.innerHTML = '';
+      summary.appendChild(h('h3', { text: [c.pictures ? plural(c.pictures, 'picture') : '', c.videos ? plural(c.videos, 'video') : ''].filter(Boolean).join(', ') }));
+      summary.appendChild(h('div', { class: 'muted small-text', text: 'Pictures sent at ' + pxName + ' · ' + (made ? '' : 'about ') +
+        mb(made ? made.sizes.reduce(function (a, b) { return a + b; }, 0) : total) + ' · ' + (made ? 'made ' : 'makes ') + plural(count, 'package') }));
+      warn.innerHTML = '';
+      if (state.idaId !== id.home.appSourceId) warn.appendChild(h('div', { class: 'card warn small-text', text: 'This is not your home IDA. It will match people and places in its own import review.' }));
+      var big = items.filter(function (x) { return x.kind === 'video'; }).reduce(function (a, b) { return a + b.size; }, 0);
+      if (big > 600 * MB) warn.appendChild(h('div', { class: 'card warn small-text', text: 'The videos add up to ' + mb(big) + '. Making packages may be slow, and a phone can run short of memory with very large videos.' }));
+      drawPackages();
+    }
+    function drawPackages() {
+      pkBox.innerHTML = '';
+      if (!made) {
+        setBottom([h('button', { class: 'btn primary', text: 'Make packages', disabled: !items.length, onclick: makeNow })]);
+        return;
+      }
+      pkBox.appendChild(h('div', { class: 'label', text: 'Packages' }));
+      var shareOk = !!(navigator.share && navigator.canShare);
+      made.names.forEach(function (name, i) {
+        var f = shareFiles[gid + ':' + (i + 1)];
+        var canShareThis = shareOk && f && safeCanShare(f);
+        var btn = h('button', { class: 'small' + (made.shared[i] ? ' done' : ''), text: made.shared[i] ? '✓ ' + (canShareThis ? 'Shared' : 'Saved') : (canShareThis ? 'Share' : 'Save'),
+          onclick: function () { sharePackage(i, canShareThis); } });
+        pkBox.appendChild(h('div', { class: 'pk' }, [h('div', { class: 'grow', text: 'Package ' + (i + 1) + ' of ' + made.count + ' · ' + mb(made.sizes[i]) }), btn]));
+        if (canShareThis) pkBox.appendChild(h('div', { style: 'text-align:right' }, h('button', { class: 'link small-text', text: 'Save to this device instead', onclick: function () { sharePackage(i, false); } })));
+      });
+      pkBox.appendChild(h('p', { class: 'muted small-text', text: shareOk
+        ? 'Share each package to email, Drive, Messages or Files. On the computer, put the packages in IDA\'s Exchange\\Incoming folder and open them in IDA.'
+        : 'Save asks where to put each package (on a phone it goes to Downloads). Put them in IDA\'s Exchange\\Incoming folder and open them in IDA.' }));
+      setBottom([h('button', { class: 'btn', text: 'Remake', onclick: remake }),
+        h('button', { class: 'btn primary', text: 'Finished', onclick: finish })]);
+    }
+    async function sharePackage(i, viaShare) {
+      var f = shareFiles[gid + ':' + (i + 1)];
+      if (!f) { toast('Package not ready. Open Send again.'); return; }
+      if (viaShare) {
+        try { await navigator.share({ files: [f], title: f.name }); }
+        catch (e) {
+          if (e && e.name === 'AbortError') return;
+          toast('Sharing did not work here (' + errText(e) + '). Saving to this device instead.');
+          if (!(await download(f))) return;
+        }
+      } else if (!(await download(f))) return;
+      g = await get('gatherings', gid); made = g.made; made.shared[i] = true; await put('gatherings', g);
+      if (made.shared.every(Boolean) && !g.sent) await markSent(false);
+      drawPackages();
+    }
+    async function markSent(goHome) {
+      g = await get('gatherings', gid);
+      if (!g.sent) {
+        var d = id.idas.filter(function (x) { return x.appSourceId === g.made.idaId; })[0];
+        g.sent = { when: new Date().toISOString(), idaId: g.made.idaId, idaName: d ? d.name : 'IDA', count: g.made.count, presetName: presetOf(s, g.made.presetId).name };
+        await put('gatherings', g);
+      }
+      if (goHome) go('#/');
+    }
+    async function finish() {
+      g = await get('gatherings', gid);
+      var left = g.made.shared.filter(function (x) { return !x; }).length;
+      if (left && !(await ask('Mark as sent?', plural(left, 'package') + ' not shared or saved yet. IDA waits until it has every package of the set.', 'Mark as sent'))) return;
+      await markSent(true);
+    }
+    async function remake() {
+      if (!(await ask('Make the packages again?', 'Any packages already sent from this gathering should be thrown away; IDA would see the new set as a different send.', 'Remake'))) return;
+      g = await get('gatherings', gid);
+      await dropPackages(g); g.sent = null; await put('gatherings', g);
+      made = null; draw();
+    }
+    async function makeNow() {
+      var ida = id.idas.filter(function (x) { return x.appSourceId === state.idaId; })[0];
+      var p = presetOf(s, state.presetId);
+      var prog = showProgress('Preparing pictures...');
+      setBottom([h('button', { class: 'btn primary', text: 'Making packages...', disabled: true })]);
+      try {
+        g = await get('gatherings', gid);
+        await dropPackages(g);
+        var files = [], sendItems = [];
+        for (var i = 0; i < items.length; i++) {
+          var it = items[i], out;
+          prog.set(i / items.length * 0.4, 'Preparing ' + (i + 1) + ' of ' + items.length + '...');
+          if (it.kind === 'picture') out = await IDAMedia.pictureForSend(it, p.px);
+          else out = { blob: it.blob, width: it.width, height: it.height, ext: it.ext };
+          var path = 'media/' + it.id + '.' + out.ext;
+          files.push({ path: path, size: out.blob.size, blob: out.blob,
+            read: (function (b) { return function (a, z) { return b.slice(a, z).arrayBuffer().then(function (x) { return new Uint8Array(x); }); }; })(out.blob) });
+          sendItems.push({ gid: it.id, kind: it.kind, file: path, originalName: it.name, width: out.width || undefined, height: out.height || undefined,
+            date: it.date || null, gps: it.gps || null });
+        }
+        var bodyXml = IDAPhone.sendBody({ items: sendItems });
+        var who = Object.assign({}, id, { home: id.home });
+        var names = [], sizes = [], when = stamp();
+        // Room for package.xml (the description is repeated in every package), the phone card and zip headers, so no package passes the size.
+        var overhead = 64 * 1024 + new TextEncoder().encode(bodyXml).length + files.length * 400;
+        await IDAPhone.buildSetLazy(who, ida, { bodyXml: bodyXml, files: files, maxBytes: Math.max(MB, p.mb * MB - overhead),
+          onPackage: async function (pk, part, of) {
+            prog.set(0.4 + part / of * 0.6, 'Locking package ' + part + ' of ' + of + '...');
+            var name = safeName(id.phoneName) + ' ' + when + ' (' + part + ' of ' + of + ').idaphone';
+            var blob = new Blob([pk.bytes], { type: 'application/octet-stream' });
+            await put('packages', { id: gid + ':' + part, gatheringId: gid, part: part, name: name, blob: blob });
+            names.push(name); sizes.push(blob.size);
+          } });
+        g = await get('gatherings', gid);
+        g.made = { idaId: ida.appSourceId, presetId: p.id, count: names.length, names: names, sizes: sizes, shared: names.map(function () { return false; }), when: new Date().toISOString() };
+        g.lastIdaId = ida.appSourceId; g.lastPresetId = p.id;
+        await put('gatherings', g);
+        made = g.made;
+        await loadShareFiles();
+        prog.close();
+        draw();
+      } catch (e) {
+        prog.close();
+        toast('Packages could not be made: ' + errText(e), null, null, 9000);
+        draw();
+      }
+    }
+    async function loadShareFiles() {
+      shareFiles = {};
+      var pks = await byGathering('packages', gid);
+      pks.forEach(function (pk) { shareFiles[pk.id] = new File([pk.blob], pk.name, { type: 'application/octet-stream' }); });
+    }
+    if (made) await loadShareFiles();
+    draw();
+  }
+  function safeCanShare(f) { try { return navigator.canShare({ files: [f] }); } catch (e) { return false; } }
+  /* On a computer, Chrome and Edge can ask where to save, so the package can go straight into IDA's
+     Exchange\Incoming folder (the browser remembers the folder next time). Elsewhere it is an ordinary download.
+     Resolves false if the person cancelled. */
+  async function download(f) {
+    if (window.showSaveFilePicker && !/Android|iPhone|iPad/.test(navigator.userAgent)) {
+      try {
+        var hnd = await window.showSaveFilePicker({ suggestedName: f.name, id: 'ida-incoming',
+          types: [{ description: 'IDA phone package', accept: { 'application/octet-stream': ['.idaphone'] } }] });
+        var w = await hnd.createWritable(); await w.write(f); await w.close();
+        toast('Saved ' + hnd.name + '.');
+        return true;
+      } catch (e) {
+        if (e && e.name === 'AbortError') return false;
+        /* fall through to an ordinary download */
+      }
+    }
+    var url = URL.createObjectURL(f), a = h('a', { href: url, download: f.name });
+    document.body.appendChild(a); a.click();
+    setTimeout(function () { URL.revokeObjectURL(url); a.remove(); }, 4000);
+    toast('Saved to Downloads. If you do not see it, press Ctrl+J and choose Keep.', null, null, 8000);
+    return true;
+  }
+
+  /* ---------- 12. Pair with an IDA ---------- */
+  async function screenPair() {
+    var id = await identity();
+    setTop(back(id && id.home ? '#/settings' : '#/', 'Cancel'), 'Pair with an IDA', null);
+    var v = $('view'), found = null, stopCam = null, pairFile = null;
+    v.appendChild(h('p', { class: 'muted', text: 'On the computer, open IDA, choose Paired Phones, then Pair a Phone. Point this camera at the QR code.' }));
+    var cam = h('div', { class: 'cam' }, h('div', { text: 'Starting the camera...' }));
+    v.appendChild(cam);
+    var foundBox = h('div', { style: 'margin-top:14px' });
+    v.appendChild(foundBox);
+    var nameLabel = h('div', { class: 'label', text: 'Name this phone' });
+    var nameInp = h('input', { type: 'text', maxlength: 40, value: id ? id.phoneName : guessPhoneName() });
+    var homeChk = h('input', { type: 'checkbox', id: 'mkhome', style: 'width:26px;height:26px' });
+    var homeRow = h('label', { class: 'row', for: 'mkhome', style: 'margin-top:12px' }, [homeChk, h('span', { text: 'Make this my home IDA' })]);
+    var nameBox = h('div', {}, [nameLabel, nameInp]);
+    nameBox.hidden = true;
+    v.appendChild(nameBox);
+    var resultBox = h('div', { style: 'margin-top:14px' });
+    v.appendChild(resultBox);
+    var qrFile = h('input', { type: 'file', accept: 'image/*', hidden: true });
+    qrFile.onchange = async function () {
+      var f = qrFile.files[0]; qrFile.value = ''; if (!f) return;
+      try { var t = await decodeQrImage(f); if (!t) throw new Error('No QR code found in that picture.'); await gotText(t); }
+      catch (e) { toast(errText(e)); }
+    };
+    v.appendChild(qrFile);
+
+    async function gotText(text) {
+      try {
+        var ida = await IDAPhone.readPairing(text);
+        if (ida.expires && new Date(ida.expires) < new Date()) throw new Error('This pairing code has expired. Choose Pair a Phone in IDA again.');
+        found = ida;
+        if (stopCam) { stopCam(); stopCam = null; }
+        cam.hidden = true;
+        var already = id && id.idas && id.idas.some(function (d) { return d.appSourceId === ida.appSourceId; });
+        var isHome = !id || !id.home || id.home.appSourceId === ida.appSourceId;
+        foundBox.innerHTML = '';
+        foundBox.appendChild(h('div', { class: 'card good' }, [h('h3', { text: 'Found: ' + ida.name }),
+          h('div', { class: 'muted small-text', text: (ida.code ? 'Pairing code ' + ida.code + ' · ' : '') +
+            (isHome ? 'this will be your Home IDA' : 'another family member\'s IDA (your home is ' + id.home.name + ')') + (already ? ' · paired before; pairing again refreshes it' : '') })]));
+        nameBox.hidden = false;
+        if (!isHome) { homeChk.checked = false; nameBox.appendChild(homeRow); }
+        setBottom([h('button', { class: 'btn', text: 'Paste code', onclick: pasteCode }), h('button', { class: 'btn primary', text: 'Pair', onclick: pairNow })]);
+      } catch (e) { toast(errText(e)); }
+    }
+    function pasteCode() {
+      modal(function (s, done) {
+        var ta = h('textarea', { placeholder: '{"t":"IDA-PAIR-1", ...}' });
+        s.appendChild(h('h2', { text: 'Paste the pairing code' }));
+        s.appendChild(h('p', { class: 'muted small-text', text: 'On the QR page in IDA, choose Copy pairing text, then paste it here.' }));
+        s.appendChild(ta);
+        s.appendChild(h('div', { class: 'btns' }, [h('button', { class: 'btn', text: 'Cancel', onclick: function () { done(); } }),
+          h('button', { class: 'btn primary', text: 'Use it', onclick: function () { done(); gotText(ta.value); } })]));
+      });
+    }
+    async function pairNow() {
+      if (!found) return;
+      var name = nameInp.value.trim();
+      if (!name) { toast('Give this phone a name, so IDA can tell your phones apart.'); return; }
+      setBottom([h('button', { class: 'btn primary', text: 'Pairing...', disabled: true })]);
+      try {
+        id = await identity();
+        if (!id) {
+          resultBox.innerHTML = ''; resultBox.appendChild(h('div', { class: 'card soft', text: 'Making this phone\'s keys (a few seconds)...' }));
+          id = await IDAPhone.newIdentity(name, true);
+          id.idas = [];
+        }
+        id.phoneName = name;
+        var entry = { appSourceId: found.appSourceId, name: found.name, jwk: found.jwk, xml: found.xml, fingerprint: found.fingerprint, code: found.code, paired: new Date().toISOString() };
+        id.idas = (id.idas || []).filter(function (d) { return d.appSourceId !== entry.appSourceId; });
+        id.idas.push(entry);
+        if (!id.home || id.home.appSourceId === entry.appSourceId || homeChk.checked) {
+          if (id.home && id.home.appSourceId !== entry.appSourceId) { id.lists = null; delete id.listsVersion; }
+          id.home = entry;
+        }
+        var pk = await IDAPhone.pairingPackage(id, found);
+        await kvSet('identity', id);
+        pairFile = new File([pk.bytes], safeName(name) + ' ' + stamp() + ' pairing.idaphone', { type: 'application/octet-stream' });
+        resultBox.innerHTML = '';
+        var canShare = !!(navigator.share && navigator.canShare) && safeCanShare(pairFile);
+        var sendBtn = h('button', { class: 'small primary', text: canShare ? 'Share pairing package' : 'Save pairing package', onclick: async function () {
+          if (canShare) { try { await navigator.share({ files: [pairFile], title: pairFile.name }); } catch (e) { if (e.name !== 'AbortError') { if (!(await download(pairFile))) return; } else return; } }
+          else if (!(await download(pairFile))) return;
+          sendBtn.className = 'small done'; sendBtn.textContent = '✓ ' + (canShare ? 'Shared' : 'Saved');
+        } });
+        resultBox.appendChild(h('div', { class: 'card good' }, [h('h3', { text: 'Paired with ' + found.name }),
+          h('p', { class: 'small-text', text: 'One more step: this small package tells IDA this phone\'s key. Send it to the computer, put it in IDA\'s Exchange\\Incoming folder and open it in IDA. It also tests the whole path.' }),
+          sendBtn,
+          canShare ? h('div', {}, h('button', { class: 'link small-text', text: 'Save to this device instead', onclick: function () { download(pairFile); } })) : null]));
+        setBottom([h('button', { class: 'btn primary', text: 'Done', onclick: function () { go('#/'); } })]);
+        resultBox.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      } catch (e) {
+        resultBox.innerHTML = ''; resultBox.appendChild(h('div', { class: 'card warn', text: 'Pairing failed: ' + errText(e) }));
+        setBottom([h('button', { class: 'btn', text: 'Paste code', onclick: pasteCode }), h('button', { class: 'btn primary', text: 'Pair', onclick: pairNow })]);
+      }
+    }
+    setBottom([h('button', { class: 'btn', text: 'Paste code', onclick: pasteCode }),
+      h('button', { class: 'btn', text: 'Picture of code', onclick: function () { qrFile.click(); } })]);
+    stopCam = await startScanner(cam, gotText);
+    cleanup = function () { if (stopCam) stopCam(); };
+  }
+  function guessPhoneName() {
+    var ua = navigator.userAgent;
+    if (/iPhone/.test(ua)) return 'iPhone'; if (/iPad/.test(ua)) return 'iPad'; if (/Android/.test(ua)) return 'Android phone';
+    return 'Computer test phone';
+  }
+  async function startScanner(box, onText) {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      box.innerHTML = ''; box.appendChild(h('div', { style: 'padding:20px', text: 'No camera here. Use Paste code, or Picture of code with a photo or screenshot of the QR code.' }));
+      return null;
+    }
+    var stream, stopped = false, timer = null;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false });
+    } catch (e) {
+      box.innerHTML = ''; box.appendChild(h('div', { style: 'padding:20px', text: 'The camera could not start (' + (e.name || errText(e)) + '). Use Paste code, or Picture of code.' }));
+      return null;
+    }
+    var video = h('video', { playsinline: true, muted: true, autoplay: true });
+    video.srcObject = stream; video.muted = true;
+    box.innerHTML = ''; box.appendChild(video); box.appendChild(h('div', { class: 'aim' }));
+    try { await video.play(); } catch (e) { /* autoplay may need a tap; frames still arrive on most phones */ }
+    var detector = null;
+    if ('BarcodeDetector' in window) { try { detector = new window.BarcodeDetector({ formats: ['qr_code'] }); } catch (e) { detector = null; } }
+    var canvas = document.createElement('canvas'), ctx = canvas.getContext('2d', { willReadFrequently: true });
+    async function tick() {
+      if (stopped) return;
+      try {
+        if (video.readyState >= 2 && video.videoWidth) {
+          var text = null;
+          if (detector) { var r = await detector.detect(video); if (r && r.length) text = r[0].rawValue; }
+          else {
+            var s = Math.min(1, 1280 / Math.max(video.videoWidth, video.videoHeight));
+            canvas.width = Math.round(video.videoWidth * s); canvas.height = Math.round(video.videoHeight * s);
+            ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+            var img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+            var q = jsQR(img.data, img.width, img.height, { inversionAttempts: 'dontInvert' });
+            if (q) text = q.data;
+          }
+          if (text && /IDA-PAIR-1/.test(text)) { stop(); onText(text); return; }
+        }
+      } catch (e) { /* keep trying */ }
+      timer = setTimeout(tick, 200);
+    }
+    function stop() { stopped = true; clearTimeout(timer); stream.getTracks().forEach(function (t) { t.stop(); }); }
+    tick();
+    return stop;
+  }
+  async function decodeQrImage(file) {
+    var url = URL.createObjectURL(file);
+    try {
+      var img = new Image();
+      await new Promise(function (res, rej) { img.onload = res; img.onerror = function () { rej(new Error('That picture cannot be read.')); }; img.src = url; });
+      var tries = [1600, 1000, 2400];
+      for (var i = 0; i < tries.length; i++) {
+        var s = Math.min(1, tries[i] / Math.max(img.naturalWidth, img.naturalHeight));
+        var c = document.createElement('canvas'); c.width = Math.round(img.naturalWidth * s); c.height = Math.round(img.naturalHeight * s);
+        var ctx = c.getContext('2d'); ctx.drawImage(img, 0, 0, c.width, c.height);
+        var d = ctx.getImageData(0, 0, c.width, c.height), q = jsQR(d.data, d.width, d.height);
+        if (q) return q.data;
+      }
+      return null;
+    } finally { URL.revokeObjectURL(url); }
+  }
+
+  /* ---------- 11. Settings ---------- */
+  async function screenSettings() {
+    var id = await identity(), s = await settings();
+    setTop(back('#/'), 'Settings', null);
+    var v = $('view');
+    // phone
+    v.appendChild(h('div', { class: 'label', text: 'This phone' }));
+    if (id) {
+      v.appendChild(h('div', { class: 'card' }, [h('div', { class: 'row' }, [h('div', { class: 'grow' }, [h('b', { text: id.phoneName }),
+        h('div', { class: 'muted small-text', text: 'Phone ID ' + id.phoneId.slice(0, 8) + '…' })]),
+        h('button', { class: 'small', text: 'Rename', onclick: async function () {
+          var n = await askText('Name this phone', id.phoneName, 'Save');
+          if (n) { id.phoneName = n; await kvSet('identity', id); toast('Renamed. IDA learns the new name with the next package.'); route(); }
+        } })])]));
+    } else v.appendChild(h('div', { class: 'card muted', text: 'Not paired yet.' }));
+    // IDAs
+    v.appendChild(h('div', { class: 'label', text: 'Paired IDAs' }));
+    var idas = (id && id.idas) || [];
+    if (!idas.length) v.appendChild(h('div', { class: 'muted', text: 'None yet.' }));
+    idas.forEach(function (d) {
+      var home = id.home && id.home.appSourceId === d.appSourceId;
+      v.appendChild(h('div', { class: 'card' + (home ? ' soft' : '') }, [h('div', { class: 'row' }, [h('div', { class: 'grow' }, [
+        h('b', { text: d.name + (home ? ' (home)' : '') }), h('div', { class: 'muted small-text', text: 'Paired ' + niceDate(d.paired) })]),
+        h('button', { class: 'small', text: 'Pairing package', onclick: async function () {
+          try {
+            var pk = await IDAPhone.pairingPackage(id, d);
+            await download(new File([pk.bytes], safeName(id.phoneName) + ' ' + stamp() + ' pairing.idaphone', { type: 'application/octet-stream' }));
+          } catch (e) { toast('Could not make it: ' + errText(e)); }
+        } }),
+        home ? null : h('button', { class: 'small', text: 'Remove', onclick: async function () {
+          if (!(await ask('Remove ' + d.name + '?', 'This phone will no longer make packages for it. You can pair again later.', 'Remove', true))) return;
+          id.idas = id.idas.filter(function (x) { return x.appSourceId !== d.appSourceId; }); await kvSet('identity', id); route();
+        } })])]));
+    });
+    v.appendChild(h('div', { class: 'row', style: 'gap:10px;flex-wrap:wrap' }, [
+      h('button', { class: 'small primary', text: 'Pair with an IDA', onclick: function () { go('#/pair'); } }),
+      id && id.home ? h('button', { class: 'small', text: 'Open lists file', onclick: function () { listsInput.click(); } }) : null]));
+    var listsInput = h('input', { type: 'file', hidden: true });
+    listsInput.onchange = function () { var f = listsInput.files[0]; listsInput.value = ''; if (f) openListsFile(f); };
+    v.appendChild(listsInput);
+    if (id && id.lists) v.appendChild(h('p', { class: 'muted small-text', text: 'Lists from ' + niceDate(id.lists.version) + ': ' + plural(id.lists.names.length, 'name') + ', ' +
+      plural(id.lists.places.length, 'place') + ', ' + plural(id.lists.events.length, 'event') + ', ' + plural(id.lists.categories.length, 'category', 'categories') + '.' }));
+
+    // presets
+    v.appendChild(h('div', { class: 'label', text: 'Package sizes' }));
+    s.presets.forEach(function (p) {
+      v.appendChild(h('div', { class: 'preset' }, [
+        h('input', { type: 'radio', name: 'defp', checked: s.defaultPreset === p.id, style: 'width:24px;height:24px', 'aria-label': 'Default',
+          onchange: async function () { s.defaultPreset = p.id; await kvSet('settings', s); toast(p.name + ' is now the default.'); } }),
+        h('div', { class: 'grow' }, [h('b', { text: p.name }), h('div', { class: 'muted small-text', text: 'Up to ' + p.mb + ' MB a package · pictures ' +
+          (SIZES.filter(function (z) { return z.px === p.px; })[0] || SIZES[0]).name })]),
+        h('button', { class: 'small', text: 'Edit', onclick: function () { editPreset(s, p); } })]));
+    });
+    v.appendChild(h('p', { class: 'muted small-text', text: 'The round button marks the default. Videos are always sent as they are.' }));
+    v.appendChild(h('button', { class: 'small', text: '+ Add a size', onclick: function () { editPreset(s, null); } }));
+
+    // auto clear
+    v.appendChild(h('div', { class: 'label', text: 'Clear sent gatherings' }));
+    var ac = h('select', {}, [[0, 'Only when I clear them'], [7, '7 days after sending'], [30, '30 days after sending'], [90, '90 days after sending']].map(function (o) {
+      var e = h('option', { value: o[0], text: o[1] }); if (s.autoClearDays === o[0]) e.selected = true; return e;
+    }));
+    ac.onchange = async function () { s.autoClearDays = parseInt(ac.value, 10); await kvSet('settings', s); };
+    v.appendChild(ac);
+
+    // storage
+    v.appendChild(h('div', { class: 'label', text: 'Storage' }));
+    var st = h('div', { class: 'muted small-text', text: '...' });
+    v.appendChild(st);
+    if (navigator.storage && navigator.storage.estimate) {
+      Promise.all([navigator.storage.estimate(), navigator.storage.persisted ? navigator.storage.persisted() : Promise.resolve(false)]).then(function (r) {
+        st.textContent = 'This app is using ' + mb(r[0].usage || 0) + '. ' + (r[1] ? 'Kept safe by the browser.' :
+          'The browser may clear it if the phone runs short of space' + (/iPhone|iPad/.test(navigator.userAgent) ? ', unless the app is on the Home Screen.' : '.'));
+      });
+    } else st.textContent = 'Not shown on this browser.';
+
+    v.appendChild(h('div', { class: 'label', text: 'About' }));
+    v.appendChild(h('div', { class: 'muted small-text', text: 'IDA Phone ' + APP_VERSION }));
+    if (id) v.appendChild(h('p', {}, h('button', { class: 'small', style: 'border-color:var(--red);color:var(--red)', text: 'Forget this phone', onclick: forgetPhone })));
+    setBottom([h('button', { class: 'btn', text: 'Help', onclick: function () { go('#/help'); } })]);
+  }
+  async function editPreset(s, p) {
+    var res = await modal(function (sh, done) {
+      var name = h('input', { type: 'text', maxlength: 14, value: p ? p.name : '' });
+      var size = h('input', { type: 'number', min: 5, max: 250, step: 1, value: p ? p.mb : 25 });
+      var px = h('select', {}, SIZES.map(function (z) { var o = h('option', { value: z.px, text: z.name }); if (p && p.px === z.px) o.selected = true; else if (!p && z.px === 1600) o.selected = true; return o; }));
+      sh.appendChild(h('h2', { text: p ? 'Edit ' + p.name : 'New package size' }));
+      sh.appendChild(h('div', { class: 'label', text: 'Name' })); sh.appendChild(name);
+      sh.appendChild(h('div', { class: 'label', text: 'Largest package (5 to 250 MB)' })); sh.appendChild(size);
+      sh.appendChild(h('div', { class: 'label', text: 'Picture size' })); sh.appendChild(px);
+      var btns = [h('button', { class: 'btn', text: 'Cancel', onclick: function () { done(null); } })];
+      if (p && !p.builtIn) btns.push(h('button', { class: 'btn danger', text: 'Delete', onclick: function () { done('DELETE'); } }));
+      btns.push(h('button', { class: 'btn primary', text: 'Save', onclick: function () {
+        var n = name.value.trim(), m = parseFloat(size.value);
+        if (!n) { toast('Give it a name.'); return; }
+        if (!(m >= 5 && m <= 250)) { toast('The size must be from 5 to 250 MB.'); return; }
+        done({ name: n, mb: Math.round(m), px: parseInt(px.value, 10) });
+      } }));
+      sh.appendChild(h('div', { class: 'btns' }, btns));
+    });
+    if (!res) return;
+    if (res === 'DELETE') {
+      s.presets = s.presets.filter(function (x) { return x.id !== p.id; });
+      if (s.defaultPreset === p.id) s.defaultPreset = s.presets[0].id;
+    } else if (p) { p.name = res.name; p.mb = res.mb; p.px = res.px; }
+    else s.presets.push({ id: 'p' + Date.now(), name: res.name, mb: res.mb, px: res.px });
+    await kvSet('settings', s); route();
+  }
+  async function openListsFile(f) {
+    try {
+      var id = await identity();
+      var r = await IDAPhone.openLists(new Uint8Array(await f.arrayBuffer()), id);
+      var doc = new DOMParser().parseFromString(r.xml, 'application/xml'), root = doc.documentElement;
+      var all = function (tag, fn) { return Array.prototype.map.call(doc.getElementsByTagName(tag), fn); };
+      var at = function (n, k) { return n.getAttribute(k) || ''; };
+      id.lists = {
+        version: at(root, 'created') || new Date().toISOString(),
+        names: all('N', function (n) { return { gid: at(n, 'gid'), first: at(n, 'first'), middle: at(n, 'middle'), last: at(n, 'last'), maiden: at(n, 'maiden'),
+          suffix: at(n, 'suffix'), sex: at(n, 'sex'), born: at(n, 'born'), died: at(n, 'died') }; }),
+        places: all('P', function (n) { return { gid: at(n, 'gid'), name: at(n, 'name') }; }),
+        categories: all('C', function (n) { return { gid: at(n, 'gid'), name: at(n, 'name') }; }),
+        events: all('E', function (n) { return { gid: at(n, 'gid'), title: at(n, 'title') }; })
+      };
+      id.listsVersion = id.lists.version;
+      await kvSet('identity', id);
+      toast('Lists opened: ' + plural(id.lists.names.length, 'name') + ', ' + plural(id.lists.places.length, 'place') + '.');
+      route();
+    } catch (e) { toast('That lists file could not be opened: ' + errText(e), null, null, 9000); }
+  }
+  async function forgetPhone() {
+    if (!(await ask('Forget this phone?', 'Its keys and pairings are deleted, and every IDA must pair it again. Gatherings are kept.', 'Forget', true))) return;
+    await kvSet('identity', null);
+    go('#/');
+  }
+
+  /* ---------- Help ---------- */
+  function screenHelp() {
+    setTop(back('#/'), 'Help', null);
+    var v = $('view'); v.className = 'help';
+    [['Pair once', 'In IDA open Paired Phones and choose Pair a Phone. On this phone, Settings, Pair with an IDA, and point the camera at the QR code. Send the small pairing package it makes to the computer and open it in IDA.'],
+     ['Gather', 'New gathering opens your pictures. Pick as many pictures and videos as you like. Add more later with Add; ones already in the gathering are skipped. The ✕ removes an item from the gathering, never from Photos.'],
+     ['Send', 'Send picks the IDA and the package size. Make packages locks them so only that IDA can open them. Share each package (email, Drive, Files...) or save it. On the computer put them all in IDA\'s Exchange\\Incoming folder and open them in IDA. IDA waits until it has every package of a send.'],
+     ['Nothing is lost', 'Everything you pick is kept in this app on this phone until you clear it. On an iPhone, add the app to the Home Screen (Share, Add to Home Screen) so iOS keeps its storage.'],
+     ['Coming next', 'Documenting each picture (people, place, date, category, event, story), recordings and face frames.']].forEach(function (p) {
+      v.appendChild(h('h3', { text: p[0] })); v.appendChild(h('p', { text: p[1] }));
+    });
+    setBottom([]);
+    cleanup = function () { v.className = ''; };
+  }
+
+  /* ================= start ================= */
+  async function housekeeping() {
+    var s = await settings(), gs = await getAll('gatherings'), now = Date.now();
+    for (var i = 0; i < gs.length; i++) {
+      var g = gs[i];
+      if (s.autoClearDays && g.sent && now - new Date(g.sent.when).getTime() > s.autoClearDays * 86400000) { await deleteGathering(g.id); continue; }
+    }
+    // items left behind by a removal that was not undone before the app closed
+    var keep = {};
+    (await getAll('gatherings')).forEach(function (g) { g.items.forEach(function (x) { keep[x] = 1; }); });
+    var its = await req((await store('items')).getAllKeys());
+    for (i = 0; i < its.length; i++) if (!keep[its[i]] && !pendingRemovals[its[i]]) await del('items', its[i]);
+  }
+
+  window.addEventListener('hashchange', route);
+  if (!(window.crypto && crypto.subtle)) {
+    $('view').appendChild(h('div', { class: 'card warn', text: 'This browser cannot do the encryption IDA needs here. Open the app from its https address, in Safari, Chrome or Edge.' }));
+  } else if (!window.indexedDB) {
+    $('view').appendChild(h('div', { class: 'card warn', text: 'This browser will not let the app keep anything. Turn off private browsing and open it again.' }));
+  } else {
+    housekeeping().catch(function () {}).then(route);
+  }
+  if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+    navigator.serviceWorker.register('sw.js').catch(function () {});
+  }
+})();
