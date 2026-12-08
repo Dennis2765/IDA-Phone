@@ -175,6 +175,7 @@
       if (parts[0] === 'g' && parts[1]) await screenGathering(parts[1]);
       else if (parts[0] === 'doc' && parts[2]) await screenDoc(parts[1], parts[2]);
       else if (parts[0] === 'ev' && parts[1]) await screenEvent(parts[1]);
+      else if (parts[0] === 'frame' && parts[3]) await screenFrame(parts[1], parts[2], parts[3]);
       else if (parts[0] === 'send' && parts[1]) await screenSend(parts[1]);
       else if (parts[0] === 'settings') await screenSettings();
       else if (parts[0] === 'pair') await screenPair();
@@ -569,15 +570,17 @@
       gg.updated = new Date().toISOString(); await put('gatherings', gg);
     };
     // The thumbnail shows at once; the full picture replaces it when it has loaded.
-    var pic = h('img', { class: 'docpic', alt: '' });
-    if (it.thumb) pic.src = blobUrl(it.thumb);
+    // Pictures show their face frames on top.
+    var frameNames = await allNames(id), pic, picHolder;
+    if (it.kind === 'picture') { picHolder = framedPicture(it.thumb ? blobUrl(it.thumb) : '', it.frames, frameNames, null); pic = picHolder.querySelector('img'); }
+    else { pic = h('img', { class: 'docpic', alt: '' }); if (it.thumb) pic.src = blobUrl(it.thumb); picHolder = pic; }
     if (it.kind === 'picture' && it.blob) {
       var full = new Image();
       full.onload = function () { pic.src = full.src; };
-      full.onerror = function () { if (!it.thumb) v.insertBefore(h('div', { class: 'card warn small-text', text: 'This picture can no longer be read on the phone. Remove it with ✕ and add it again from Photos.' }), pic.nextSibling); };
+      full.onerror = function () { if (!it.thumb) v.insertBefore(h('div', { class: 'card warn small-text', text: 'This picture can no longer be read on the phone. Remove it with ✕ and add it again from Photos.' }), picHolder.nextSibling); };
       full.src = blobUrl(it.blob);
     }
-    v.appendChild(pic);
+    v.appendChild(picHolder);
     if (ro) v.appendChild(h('div', { class: 'card good small-text', text: 'This gathering was sent, so its documenting can no longer be changed here.' }));
 
     v.appendChild(h('div', { class: 'label', text: 'Title' }));
@@ -611,24 +614,26 @@
     var chips = h('div', { class: 'chips' });
     var isBelong = function (x, pg) { return (x.belongs || []).some(function (q) { return U(q) === U(pg); }); };
     (it.people || []).forEach(function (pg) {
-      var n = findGid(names, pg), b = isBelong(it, pg);
+      var n = findGid(names, pg), b = isBelong(it, pg), framed = !!(it.frames && it.frames[pg]);
       var setBelong = function (val) { return async function () {
         await save(function (x) { x.belongs = (x.belongs || []).filter(function (q) { return U(q) !== U(pg); }); if (val) x.belongs.push(pg); }); stay(); }; };
       chips.appendChild(h('span', { class: 'chip' + (b ? ' belongs' : '') }, [
-        h('button', { class: 'chipname', disabled: ro, text: (n ? personName(n) : '(person not in the lists)') + (b ? ' · belongs to' : ''), onclick: function () {
-          menu(n ? personName(n) : 'Person', [
+        h('button', { class: 'chipname', disabled: ro, text: (n ? personName(n) : '(person not in the lists)') + (b ? ' · belongs to' : (framed ? ' ⬚' : '')), onclick: function () {
+          var opts = [
             { text: (b ? '' : '✓ ') + 'In the picture', run: setBelong(false) },
-            { text: (b ? '✓ ' : '') + 'Belongs to (owns or took it, not in the picture)', run: setBelong(true) },
+            { text: (b ? '✓ ' : '') + 'Belongs to (owns or took it, not in the picture)', run: setBelong(true) }];
+          if (it.kind === 'picture' && !b) opts.unshift({ text: framed ? 'Change face frame' : 'Mark face in the picture', run: function () { go('#/frame/' + gid + '/' + itemId + '/' + pg); } });
+          menu(n ? personName(n) : 'Person', opts.concat([
             { text: 'Remove from this picture', danger: true, run: async function () {
               await save(function (x) { x.people = (x.people || []).filter(function (q) { return U(q) !== U(pg); });
-                x.belongs = (x.belongs || []).filter(function (q) { return U(q) !== U(pg); }); }); stay(); } }]);
+                x.belongs = (x.belongs || []).filter(function (q) { return U(q) !== U(pg); }); if (x.frames) delete x.frames[pg]; }); stay(); } }]));
         } }),
         ro ? null : h('button', { text: '✕', 'aria-label': 'Remove', onclick: async function () {
           await save(function (x) { x.people = (x.people || []).filter(function (q) { return U(q) !== U(pg); });
-            x.belongs = (x.belongs || []).filter(function (q) { return U(q) !== U(pg); }); }); stay(); } })]));
+            x.belongs = (x.belongs || []).filter(function (q) { return U(q) !== U(pg); }); if (x.frames) delete x.frames[pg]; }); stay(); } })]));
     });
     v.appendChild(chips);
-    if ((it.people || []).length && !ro) v.appendChild(h('div', { class: 'muted small-text', style: 'margin-bottom:8px', text: 'Tap a name to mark who the picture belongs to (owns or took it, but is not in it).' }));
+    if ((it.people || []).length && !ro) v.appendChild(h('div', { class: 'muted small-text', style: 'margin-bottom:8px', text: it.kind === 'picture' ? 'Tap a name to mark that person\'s face (⬚ = face marked), or to say the picture belongs to them (owns or took it, but is not in it).' : 'Tap a name to say the video belongs to them (owns or took it, but is not in it).' }));
     if (!ro) v.appendChild(h('button', { class: 'small', text: '＋ Add a person', onclick: async function () {
       var n = await choosePerson(id);
       if (n) { await save(function (x) { x.people = x.people || []; if (!x.people.some(function (q) { return U(q) === U(n.gid); })) x.people.push(n.gid); }); stay(); }
@@ -743,7 +748,9 @@
       var it = itemsById[si.gid];
       si.title = it.title; si.story = it.story; si.placeGid = it.placeGid; si.categoryGid = it.categoryGid;
       si.people = (it.people || []).map(function (pg) {
-        return (it.belongs || []).some(function (q) { return U(q) === U(pg); }) ? { gid: pg, belongs: true } : pg; });
+        if ((it.belongs || []).some(function (q) { return U(q) === U(pg); })) return { gid: pg, belongs: true };
+        var fr = it.kind === 'picture' && it.frames ? it.frames[pg] : null;
+        return fr ? { gid: pg, frame: fr } : pg; });
       si.eventGid = eventGid || undefined;
     });
     return send;
@@ -896,6 +903,88 @@
       var n = findGid(lists.names, sg); if (n) { send.known.names.push(n); return; }
       n = findGid(my.names, sg); if (n) send.newNames.push(n);
     });
+  }
+  /* ---------- 2d. Face frames (Dec 8 2026) ----------
+     Where each person is in a picture: a box kept as fractions (0-1) of the upright
+     picture, in the picture's doc as frames[personGid] = {left, top, width, height}.
+     IDA turns them into its own face frames. Only for people in the picture (not
+     "belongs to"), and only on pictures (not videos). */
+  function framedPicture(src, frames, names, highlightGid) {
+    // A box that is exactly the picture's size, so frames can be placed in % of it.
+    var img = h('img', { class: 'fpic', alt: '' }); img.src = src;
+    var box = h('div', { class: 'fbox' }, [img]);
+    Object.keys(frames || {}).forEach(function (pg) {
+      var f = frames[pg], n = findGid(names, pg);
+      box.appendChild(h('div', { class: 'fframe' + (highlightGid && U(pg) === U(highlightGid) ? ' hot' : ''),
+        style: 'left:' + f.left * 100 + '%;top:' + f.top * 100 + '%;width:' + f.width * 100 + '%;height:' + f.height * 100 + '%' },
+        h('span', { text: n ? (n.first || n.last || personName(n)) : '?' })));
+    });
+    return h('div', { class: 'fwrap' }, box);
+  }
+
+  /* Mark one person's face: tap the middle of the face, then Bigger / Smaller, or drag the box. */
+  async function screenFrame(gid, itemId, personGid) {
+    var it = await getItem(itemId), id = await identity(), g = await get('gatherings', gid);
+    if (!it || !g) { go('#/g/' + gid); return; }
+    var names = await allNames(id), person = findGid(names, personGid), v = $('view');
+    var who = person ? personName(person) : 'this person';
+    setTop(back('#/doc/' + gid + '/' + itemId, 'Cancel'), 'Face frame', null);
+    v.appendChild(h('p', { class: 'muted', text: 'Tap the middle of ' + who + '\'s face. Then use Bigger or Smaller, or drag the box, until it fits the face.' }));
+    var W = it.width || 1, H = it.height || 1;
+    var others = {}; Object.keys(it.frames || {}).forEach(function (k) { if (U(k) !== U(personGid)) others[k] = it.frames[k]; });
+    var wrap = framedPicture(blobUrl(it.blob), others, names, null), box = wrap.firstChild;
+    wrap.className = 'fwrap big';
+    var f = it.frames && it.frames[personGid] ? Object.assign({}, it.frames[personGid]) : null;
+    var mine = h('div', { class: 'fframe hot' }, h('span', { text: person ? (person.first || person.last || who) : '?' }));
+    var draw = function () {
+      if (!f) { mine.style.display = 'none'; return; }
+      mine.style.display = '';
+      mine.style.left = f.left * 100 + '%'; mine.style.top = f.top * 100 + '%';
+      mine.style.width = f.width * 100 + '%'; mine.style.height = f.height * 100 + '%';
+    };
+    var keepIn = function () {
+      f.width = Math.min(f.width, 1); f.height = Math.min(f.height, 1);
+      f.left = Math.max(0, Math.min(1 - f.width, f.left)); f.top = Math.max(0, Math.min(1 - f.height, f.top));
+    };
+    box.appendChild(mine); draw();
+    var frac = function (e) { var r = box.getBoundingClientRect(); return { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height }; };
+    // Tap on the picture: centre a square box there (about a fifth of the picture's short side).
+    box.addEventListener('click', function (e) {
+      if (e.target === mine || mine.contains(e.target)) return;
+      var p = frac(e), side = 0.2 * Math.min(W, H);
+      var fw = f ? f.width : side / W, fh = f ? f.height : side / H;
+      f = { left: p.x - fw / 2, top: p.y - fh / 2, width: fw, height: fh }; keepIn(); draw();
+    });
+    // Drag the box to move it.
+    var drag = null;
+    mine.addEventListener('pointerdown', function (e) { drag = { p: frac(e), l: f.left, t: f.top }; mine.setPointerCapture(e.pointerId); e.preventDefault(); });
+    mine.addEventListener('pointermove', function (e) {
+      if (!drag) return; var p = frac(e);
+      f.left = drag.l + (p.x - drag.p.x); f.top = drag.t + (p.y - drag.p.y); keepIn(); draw();
+    });
+    var endDrag = function () { drag = null; };
+    mine.addEventListener('pointerup', endDrag); mine.addEventListener('pointercancel', endDrag);
+    v.appendChild(wrap);
+    var resize = function (k) {
+      if (!f) { toast('Tap the face first.'); return; }
+      var cx = f.left + f.width / 2, cy = f.top + f.height / 2;
+      f.width = Math.max(0.03, f.width * k); f.height = Math.max(0.03, f.height * k);
+      f.left = cx - f.width / 2; f.top = cy - f.height / 2; keepIn(); draw();
+    };
+    v.appendChild(h('div', { class: 'row', style: 'margin-top:12px' }, [
+      h('button', { class: 'btn', text: '− Smaller', onclick: function () { resize(1 / 1.2); } }),
+      h('button', { class: 'btn', text: '+ Bigger', onclick: function () { resize(1.2); } })]));
+    var back2 = function () { go('#/doc/' + gid + '/' + itemId); };
+    setBottom([
+      h('button', { class: 'btn danger', text: 'No frame', onclick: async function () {
+        await saveDoc(itemId, function (x) { if (x.frames) delete x.frames[personGid]; }); back2(); } }),
+      h('button', { class: 'btn primary', text: 'Save', onclick: async function () {
+        if (!f) { toast('Tap the middle of the face first.'); return; }
+        var r4 = function (n) { return Math.round(n * 10000) / 10000; };
+        var keep = { left: r4(f.left), top: r4(f.top), width: r4(f.width), height: r4(f.height) };
+        await saveDoc(itemId, function (x) { x.frames = x.frames || {}; x.frames[personGid] = keep; });
+        var gg = await get('gatherings', gid); if (gg.made) { await dropPackages(gg); await put('gatherings', gg); }
+        back2(); } })]);
   }
   function gatheringMenu(g) {
     var items = [{ text: 'Rename', run: async function () {
@@ -1492,6 +1581,7 @@
      ['Take picture with GPS', 'Opens the camera. Each picture you take gets today\'s date and, if you allow the app to use your location, where you are. Nothing is asked.'],
      ['Already sent', 'The app remembers every picture and video it has sent, even after a gathering is cleared. Picking one again asks whether to skip it or add it anyway.'],
      ['Documenting', 'Tap a picture in a gathering to give it a title, date, place, people and a story (type it, or tap the keyboard microphone to speak it). Previous and Next move through the pictures. Tap Event to make the gathering an event, from the lists or a new one: every picture and video in the gathering is then filed under that event in IDA. A new event\'s date and place fill in any picture left blank; pictures with their own date or place keep them. People and places you add here go to IDA with the send.'],
+     ['Face frames', 'On a picture\'s page, tap a person\'s name and choose Mark face in the picture. Tap the middle of their face, use Bigger or Smaller (or drag the box) until it fits, and Save. IDA gets the frame on that person. ⬚ after a name means the face is marked.'],
      ['Recordings', 'On a picture\'s page (or a new event\'s page) tap Record the story, then Start, tell it, and Stop. The recording goes to IDA with the picture. Tap Speakers to say who is talking; ▶ plays it back. The first time, allow the microphone.'],
      ['No date', 'A picture taken with Take Photo in the Add menu, and some pictures saved from messages or the web, have no date. The app asks if you just took them: Yes gives them today\'s date and, if you allow location, where you are. Items still marked No date get the import date in IDA and are marked Needs Date.'],
      ['Send', 'Send picks the IDA and the package size. Make packages locks them so only that IDA can open them. Share each package (email, Drive, Files...) or save it. On the computer put them all in IDA\'s Exchange\\Incoming folder and open them in IDA. IDA waits until it has every package of a send.'],

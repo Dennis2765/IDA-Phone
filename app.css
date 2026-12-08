@@ -99,3 +99,11 @@ textarea.story { font-family: inherit; font-size: 18px; min-height: 130px; }
 .rectime { font-size: 44px; font-weight: 800; text-align: center; margin: 6px 0; font-variant-numeric: tabular-nums; }
 .recrow { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); }
 .recrow b { display: block; font-size: 17px; }
+.fwrap { height: 40vh; display: flex; align-items: center; justify-content: center; background: #111; border-radius: 14px; margin-bottom: 6px; overflow: hidden; }
+.fwrap.big { height: auto; min-height: 30vh; padding: 4px 0; }
+.fbox { position: relative; display: inline-block; line-height: 0; max-width: 100%; }
+.fpic { display: block; max-width: 100%; max-height: 40vh; }
+.fwrap.big .fpic { max-height: 62vh; }
+.fframe { position: absolute; border: 3px solid rgba(255,255,255,.85); border-radius: 4px; box-shadow: 0 0 0 1px rgba(0,0,0,.6); touch-action: none; line-height: normal; }
+.fframe.hot { border-color: #ffd400; }
+.fframe span { position: absolute; left: -3px; top: 100%; background: rgba(0,0,0,.72); color: #fff; font-size: 12px; padding: 1px 5px; white-space: nowrap; border-radius: 0 0 4px 4px; }
