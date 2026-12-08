@@ -109,6 +109,9 @@ var IDAMedia = (function () {
       var lat = parseFloat(g[1]), lon = parseFloat(g[2]);
       if ((lat || lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180) out.gps = { lat: lat, lon: lon };
     }
+    // Video codec from the sample description: HEVC (iPhone "High Efficiency") or H.264.
+    if (/\b(hvc1|hev1)\b/.test(text) || text.indexOf('hvc1') >= 0 || text.indexOf('hev1') >= 0) out.codec = 'hevc';
+    else if (text.indexOf('avc1') >= 0) out.codec = 'h264';
     return out;
   }
 

@@ -185,7 +185,8 @@
     }
     setBottom([h('div', { class: 'grow' }, [
       h('button', { class: 'btn primary huge', style: 'width:100%', text: '+ New gathering', onclick: newGathering }),
-      h('div', { class: 'row', style: 'margin-top:12px' }, [h('button', { class: 'btn', text: 'Settings', onclick: function () { go('#/settings'); } })])])]);
+      h('div', { class: 'row', style: 'margin-top:12px' }, [h('button', { class: 'btn', text: '📷 Take picture', onclick: function () { openCamera('NEW'); } }),
+        h('button', { class: 'btn', text: 'Settings', onclick: function () { go('#/settings'); } })])])]);
   }
   function countKinds(g, itemsById) {
     var c = { pictures: 0, videos: 0 };
@@ -200,6 +201,30 @@
     var p = $('picker'); p.value = ''; p.click();
   }
   function newGathering() { openPicker('NEW'); }
+  /* Take a picture with the camera. iPhone strips the date and GPS from pictures taken this way,
+     so the app adds the moment it was taken and (if allowed) where the phone is. */
+  var camTarget = null;
+  function openCamera(gatheringId) {
+    camTarget = gatheringId;
+    var c = $('camera'); c.value = ''; c.click();
+  }
+  $('camera').addEventListener('change', function () {
+    var files = Array.prototype.slice.call(this.files || []), target = camTarget;
+    this.value = '';
+    if (!files.length) return;
+    addFiles(target, files, { taken: new Date() });
+  });
+  /* Where the phone is now, or null (not allowed, no signal, or too slow). */
+  function hereNow() {
+    return new Promise(function (resolve) {
+      if (!navigator.geolocation) { resolve(null); return; }
+      var done = false, finish = function (v) { if (!done) { done = true; resolve(v); } };
+      setTimeout(function () { finish(null); }, 12000);
+      navigator.geolocation.getCurrentPosition(function (p) {
+        finish({ lat: +p.coords.latitude.toFixed(6), lon: +p.coords.longitude.toFixed(6) });
+      }, function () { finish(null); }, { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 });
+    });
+  }
   $('picker').addEventListener('change', function () {
     var files = Array.prototype.slice.call(this.files || []), target = pickTarget;
     this.value = '';
@@ -207,7 +232,9 @@
     addFiles(target, files);
   });
 
-  async function addFiles(target, files) {
+  async function addFiles(target, files, opts) {
+    opts = opts || {};
+    var here = opts.taken ? await hereNow() : null;
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(function () {});
     var g;
     if (target === 'NEW') {
@@ -236,6 +263,12 @@
         if (cls.kind === 'picture') {
           var ex = await IDAMedia.readExif(f);
           it.orientation = ex.orientation || 1; it.date = ex.date || null; it.gps = ex.gps || null;
+          if (opts.taken) {
+            var t = opts.taken;
+            if (!it.date) it.date = { year: t.getFullYear(), month: t.getMonth() + 1, day: t.getDate() };
+            if (!it.gps && here) it.gps = here;
+            it.taken = true;
+          }
           try { var pi = await IDAMedia.pictureInfo(f); it.width = pi.width; it.height = pi.height; it.thumb = pi.thumb; }
           catch (e) { bad.push(f.name + ': ' + errText(e)); continue; }
         } else {
@@ -308,12 +341,20 @@
       grid.appendChild(h('div', { class: 'tile' }, [
         it.thumb ? h('img', { src: blobUrl(it.thumb), alt: it.name }) : h('div', { class: 'nothumb', text: it.name }),
         it.kind === 'video' ? h('span', { class: 'vid', text: '▶ ' + dur(it.duration) }) : null,
-        it.codec === 'hevc' ? h('span', { class: 'hevc', text: 'IDA can\'t play' }) : null,
+        it.codec === 'hevc' ? h('span', { class: 'hevc', text: 'IDA can\'t play' }) : (it.date ? null : h('span', { class: 'nodate', text: 'No date' })),
         g.sent ? null : h('button', { class: 'x', 'aria-label': 'Remove', text: '✕', onclick: (function (itemId) { return function () { removeItem(g.id, itemId); }; })(it.id) })]));
     }
-    if (!g.sent) grid.appendChild(h('button', { class: 'tile add', text: '+ Add more', onclick: function () { openPicker(g.id); } }));
+    if (!g.sent) {
+      grid.appendChild(h('button', { class: 'tile add', text: '+ Add more', onclick: function () { openPicker(g.id); } }));
+      grid.appendChild(h('button', { class: 'tile add', text: '📷 Take picture', onclick: function () { openCamera(g.id); } }));
+    }
     v.appendChild(grid);
     v.appendChild(h('p', { class: 'muted small-text', style: 'margin-top:16px', text: 'The ✕ removes an item from this gathering only, never from Photos.' }));
+    var undated = 0;
+    for (var j = 0; j < g.items.length; j++) { var u = await get('items', g.items[j]); if (u && !u.date) undated++; }
+    if (undated) v.appendChild(h('p', { class: 'muted small-text', text: plural(undated, 'item') + ' marked No date carry no date of their own. ' +
+      'IDA will give them the import date and mark them Needs Date, so you can put in the real date there. ' +
+      'For new pictures, use Take picture in this app, not the camera choice in Add: then the date and place are kept.' }));
     if (g.sent) setBottom([h('button', { class: 'btn', text: 'Clear gathering', onclick: function () { clearGathering(g); } }),
       h('button', { class: 'btn primary', text: 'Share again', onclick: function () { go('#/send/' + g.id); } })]);
     else setBottom([h('button', { class: 'btn', text: '+ Add', onclick: function () { openPicker(g.id); } }),
@@ -896,6 +937,7 @@
     var v = $('view'); v.className = 'help';
     [['Pair once', 'In IDA open Paired Phones and choose Pair a Phone. On this phone, Settings, Pair with an IDA, and point the camera at the QR code. Send the small pairing package it makes to the computer and open it in IDA.'],
      ['Gather', 'New gathering opens your pictures. Pick as many pictures and videos as you like. Add more later with Add; ones already in the gathering are skipped. The ✕ removes an item from the gathering, never from Photos.'],
+     ['Take picture', 'Take picture opens the camera. The picture gets the date it was taken and, if you allow the app to use your location, where you were. (Pictures taken with the camera choice inside Add come without a date or place.) Items marked No date have no date of their own; IDA gives them the import date and marks them Needs Date.'],
      ['Send', 'Send picks the IDA and the package size. Make packages locks them so only that IDA can open them. Share each package (email, Drive, Files...) or save it. On the computer put them all in IDA\'s Exchange\\Incoming folder and open them in IDA. IDA waits until it has every package of a send.'],
      ['Nothing is lost', 'Everything you pick is kept in this app on this phone until you clear it. On an iPhone, add the app to the Home Screen (Share, Add to Home Screen) so iOS keeps its storage.'],
      ['Coming next', 'Documenting each picture (people, place, date, category, event, story), recordings and face frames.']].forEach(function (p) {
