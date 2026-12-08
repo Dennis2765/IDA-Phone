@@ -107,3 +107,5 @@ textarea.story { font-family: inherit; font-size: 18px; min-height: 130px; }
 .fframe { position: absolute; border: 3px solid rgba(255,255,255,.85); border-radius: 4px; box-shadow: 0 0 0 1px rgba(0,0,0,.6); touch-action: none; line-height: normal; }
 .fframe.hot { border-color: #ffd400; }
 .fframe span { position: absolute; left: -3px; top: 100%; background: rgba(0,0,0,.72); color: #fff; font-size: 12px; padding: 1px 5px; white-space: nowrap; border-radius: 0 0 4px 4px; }
+#modal .sheet .list button.on { background: var(--yellow); font-weight: 700; }
+#modal .sheet .btns.sticky { position: sticky; bottom: calc(-16px - env(safe-area-inset-bottom)); background: #fff; padding: 10px 0; margin-bottom: 0; }

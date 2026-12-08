@@ -235,7 +235,7 @@ var IDAPhone = (function () {
              their details, so IDA can still match them if the global ID is unknown there),
        events [{gid, title, date {year, month, day}, placeGid, story, recordings [{gid, file, speaker}]}]  (new events),
        items [{gid, kind 'picture'|'video', file 'media/...', originalName, width, height (pixels as sent, upright), title, story,
-               date {year, month, day}, placeGid, gps {lat, lon}, categoryGid, eventGid,
+               date {year, month, day}, placeGid, gps {lat, lon}, categories [gid] (or the older single categoryGid), eventGid,
                people [gid, or {gid, belongs, frame {left, top, width, height} as fractions 0-1}],
                recordings [{gid, file 'recordings/...wav', speakers [gid] (or the older single speaker)}]}] }
      Names carry sex "M", "F" or "U" (required on new names). Dec 7: sex, width/height, belongs, Frame, Speaker added; sha = SHA-256 of the original
@@ -277,7 +277,7 @@ var IDAPhone = (function () {
         it.title && '    <Title>' + xmlEsc(it.title) + '</Title>', it.story && '    <Story>' + xmlEsc(it.story) + '</Story>',
         dateLine(it.date) && '    ' + dateLine(it.date), it.placeGid && '    <Place' + a('gid', it.placeGid) + '/>',
         it.gps && '    <GPS' + a('lat', it.gps.lat) + a('lon', it.gps.lon) + '/>',
-        it.categoryGid && '    <Category' + a('gid', it.categoryGid) + '/>', it.eventGid && '    <Event' + a('gid', it.eventGid) + '/>',
+        (it.categories || (it.categoryGid ? [it.categoryGid] : [])).map(function (c) { return '    <Category' + a('gid', c) + '/>'; }).join('\n'), it.eventGid && '    <Event' + a('gid', it.eventGid) + '/>',
         (it.people || []).map(function (p) { return personLine(p, '    '); }).join('\n'),
         recLines(it.recordings, '    '), '  </Item>'].filter(Boolean).join('\n'));
     });

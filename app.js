@@ -459,28 +459,48 @@
   }
   function findGid(list, gid) { return (list || []).filter(function (x) { return U(x.gid) === U(gid); })[0] || null; }
 
-  /* Search a list and pick one. Returns the entry, {isNew, text} for the New line, or null. */
-  function pickOne(title, list, labelOf, subOf, newText) {
+  /* Search a list and pick from it. opts: memory (each list remembers its last search under this name),
+     multi (tap several, then Add; returns an array), already (gids already chosen, shown ticked).
+     Returns the entry (or array), {isNew, text, chosen} for the New line, or null. */
+  async function pickOne(title, list, labelOf, subOf, newText, opts) {
+    opts = opts || {};
+    var last = opts.memory ? ((await kvGet('search:' + opts.memory)) || '') : '';
+    var already = {}; (opts.already || []).forEach(function (g) { already[U(g)] = 1; });
+    var picked = [], pickedIds = {};
     return modal(function (s, done) {
       s.appendChild(h('h2', { text: title }));
-      var q = h('input', { type: 'text', placeholder: 'Type to search', autocomplete: 'off' });
+      var q = h('input', { type: 'text', placeholder: 'Type to search', autocomplete: 'off', value: last });
       var box = h('div', { class: 'list' });
+      var addBtn = opts.multi ? h('button', { class: 'btn primary', text: 'Add', disabled: true }) : null;
+      var finish = function (v) { if (opts.memory) kvSet('search:' + opts.memory, q.value.trim()); done(v); };
       var draw = function () {
         box.innerHTML = '';
         var t = q.value.trim().toLowerCase(), shown = 0;
-        if (newText) box.appendChild(h('button', { text: '＋ ' + newText + (t ? ': ' + q.value.trim() : ''), onclick: function () { done({ isNew: true, text: q.value.trim() }); } }));
+        if (newText) box.appendChild(h('button', { text: '＋ ' + newText + (t ? ': ' + q.value.trim() : ''), onclick: function () {
+          finish({ isNew: true, text: q.value.trim(), chosen: picked }); } }));
         for (var i = 0; i < list.length; i++) {
           var x = list[i], lab = labelOf(x), sub = subOf ? subOf(x) : '';
           if (t && (lab + ' ' + sub).toLowerCase().indexOf(t) < 0) continue;
           shown++;
-          box.appendChild(h('button', { onclick: (function (y) { return function () { done(y); }; })(x) },
-            [lab, sub ? h('span', { class: 'muted small-text', text: '   ' + sub }) : null]));
+          var on = already[U(x.gid)] || pickedIds[U(x.gid)];
+          box.appendChild(h('button', { class: on ? 'on' : '', onclick: (function (y) { return function () {
+            if (!opts.multi) { finish(y); return; }
+            if (already[U(y.gid)]) return;
+            if (pickedIds[U(y.gid)]) { delete pickedIds[U(y.gid)]; picked = picked.filter(function (z) { return U(z.gid) !== U(y.gid); }); }
+            else { pickedIds[U(y.gid)] = 1; picked.push(y); }
+            addBtn.disabled = !picked.length;
+            addBtn.textContent = picked.length ? 'Add ' + picked.length : 'Add';
+            draw();
+          }; })(x) }, [on ? '✓ ' : '', lab, sub ? h('span', { class: 'muted small-text', text: '   ' + sub }) : null]));
         }
         if (!shown) box.appendChild(h('div', { class: 'empty', text: list.length ? 'Nothing matches.' : 'The list is empty. Open a lists file from IDA in Settings.' }));
       };
       q.addEventListener('input', draw);
       s.appendChild(q); s.appendChild(box); draw();
-      s.appendChild(h('div', { class: 'btns' }, [h('button', { class: 'btn', text: 'Cancel', onclick: function () { done(null); } })]));
+      if (last) setTimeout(function () { q.select(); }, 90);
+      var cancel = h('button', { class: 'btn', text: 'Cancel', onclick: function () { finish(null); } });
+      if (addBtn) addBtn.onclick = function () { finish(picked); };
+      s.appendChild(h('div', { class: 'btns sticky' }, [cancel, addBtn]));
     });
   }
   /* A new person. IDA needs a first or last name, and Man, Woman or Not sure. */
@@ -516,7 +536,7 @@
   }
   async function choosePlace(id, title) {
     var places = await allPlaces(id);
-    var p = await pickOne(title || 'Place', places, function (x) { return x.name; }, null, 'New place');
+    var p = await pickOne(title || 'Place', places, function (x) { return x.name; }, null, 'New place', { memory: 'places' });
     if (!p) return null;
     if (p.isNew) {
       var name = await askText('New place', p.text, 'Add');
@@ -527,7 +547,7 @@
   }
   async function choosePerson(id) {
     var names = await allNames(id);
-    var n = await pickOne('Add a person', names, personName, personYears, 'New person');
+    var n = await pickOne('Who is speaking?', names, personName, personYears, 'New person', { memory: 'people' });
     if (!n) return null;
     if (n.isNew) {
       n = await askPerson(n.text);
@@ -536,7 +556,18 @@
     }
     return n;
   }
-  function documented(it) { return !!(it.title || it.story || it.placeGid || it.categoryGid || (it.people && it.people.length) || (it.recordings && it.recordings.length)); }
+  /* Add people to a picture: tap several, then Add. Returns the people chosen (new ones included). */
+  async function choosePeople(id, already) {
+    var names = await allNames(id);
+    var r = await pickOne('Add people', names, personName, personYears, 'New person', { memory: 'people', multi: true, already: already });
+    if (!r) return [];
+    if (Array.isArray(r)) return r;
+    var out = r.chosen || [], n = await askPerson(r.text);
+    if (n) { var m = await mine(); m.names.push(n); await saveMine(m); out.push(n); }
+    return out;
+  }
+  function categoriesOf(it) { return it.categories || (it.categoryGid ? [it.categoryGid] : []); }
+  function documented(it) { return !!(it.title || it.story || it.placeGid || categoriesOf(it).length || (it.people && it.people.length) || (it.recordings && it.recordings.length)); }
   function dateInputs(d, readOnly, onSave) {
     var mk = function (ph, val, w) { return h('input', { type: 'number', inputmode: 'numeric', placeholder: ph, value: val || '', style: 'width:' + w, disabled: readOnly }); };
     var y = mk('Year', d && d.year, '40%'), m = mk('Month', d && d.month, '28%'), dd = mk('Day', d && d.day, '28%');
@@ -601,12 +632,20 @@
 
     var cats = id && id.lists ? id.lists.categories : [];
     if (cats.length) {
-      v.appendChild(h('div', { class: 'label', text: 'Category' }));
-      var catName = it.categoryGid ? (findGid(cats, it.categoryGid) || { name: '?' }).name : '';
-      v.appendChild(pickRow('Choose a category', catName, async function () {
-        var c = await pickOne('Category', cats, function (x) { return x.name; });
-        if (c) { await save(function (x) { x.categoryGid = c.gid; }); stay(); }
-      }, async function () { await save(function (x) { delete x.categoryGid; }); stay(); }, ro));
+      v.appendChild(h('div', { class: 'label', text: 'Categories' }));
+      var catChips = h('div', { class: 'chips' }), myCats = categoriesOf(it);
+      var setCats = function (list) { return save(function (x) { x.categories = list; delete x.categoryGid; }); };
+      myCats.forEach(function (cg) {
+        var c = findGid(cats, cg);
+        catChips.appendChild(h('span', { class: 'chip' }, [c ? c.name : '?',
+          ro ? null : h('button', { text: '✕', 'aria-label': 'Remove', onclick: async function () {
+            await setCats(myCats.filter(function (q) { return U(q) !== U(cg); })); stay(); } })]));
+      });
+      v.appendChild(catChips);
+      if (!ro) v.appendChild(h('button', { class: 'small', text: '＋ Add categories', onclick: async function () {
+        var chosen = await pickOne('Add categories', cats, function (x) { return x.name; }, null, null, { memory: 'categories', multi: true, already: myCats });
+        if (chosen && chosen.length) { await setCats(myCats.concat(chosen.map(function (c) { return c.gid; }))); stay(); }
+      } }));
     }
 
     var names = await allNames(id);
@@ -634,9 +673,13 @@
     });
     v.appendChild(chips);
     if ((it.people || []).length && !ro) v.appendChild(h('div', { class: 'muted small-text', style: 'margin-bottom:8px', text: it.kind === 'picture' ? 'Tap a name to mark that person\'s face (⬚ = face marked), or to say the picture belongs to them (owns or took it, but is not in it).' : 'Tap a name to say the video belongs to them (owns or took it, but is not in it).' }));
-    if (!ro) v.appendChild(h('button', { class: 'small', text: '＋ Add a person', onclick: async function () {
-      var n = await choosePerson(id);
-      if (n) { await save(function (x) { x.people = x.people || []; if (!x.people.some(function (q) { return U(q) === U(n.gid); })) x.people.push(n.gid); }); stay(); }
+    if (!ro) v.appendChild(h('button', { class: 'small', text: '＋ Add people', onclick: async function () {
+      var chosen = await choosePeople(id, it.people || []);
+      if (chosen.length) {
+        await save(function (x) { x.people = x.people || [];
+          chosen.forEach(function (n) { if (!x.people.some(function (q) { return U(q) === U(n.gid); })) x.people.push(n.gid); }); });
+        stay();
+      }
     } }));
 
     v.appendChild(h('div', { class: 'label', text: 'Story' }));
@@ -685,7 +728,7 @@
         .sort(function (a, b) { return (a.title || '').localeCompare(b.title || ''); });
       v.appendChild(h('div', { class: 'label', text: 'Event' }));
       v.appendChild(pickRow('Choose an event', ev.existingGid ? ev.existingTitle : '', async function () {
-        var e = await pickOne('Event', evs, function (x) { return x.title; });
+        var e = await pickOne('Event', evs, function (x) { return x.title; }, null, null, { memory: 'events' });
         if (e) { await saveEv(function (x) { x.existingGid = e.gid; x.existingTitle = e.title; }); stay(); }
       }, async function () { await saveEv(function (x) { delete x.existingGid; delete x.existingTitle; }); stay(); }, ro));
     }
@@ -746,7 +789,7 @@
     });
     sendItems.forEach(function (si) {
       var it = itemsById[si.gid];
-      si.title = it.title; si.story = it.story; si.placeGid = it.placeGid; si.categoryGid = it.categoryGid;
+      si.title = it.title; si.story = it.story; si.placeGid = it.placeGid; si.categories = categoriesOf(it);
       si.people = (it.people || []).map(function (pg) {
         if ((it.belongs || []).some(function (q) { return U(q) === U(pg); })) return { gid: pg, belongs: true };
         var fr = it.kind === 'picture' && it.frames ? it.frames[pg] : null;
@@ -1581,6 +1624,7 @@
      ['Take picture with GPS', 'Opens the camera. Each picture you take gets today\'s date and, if you allow the app to use your location, where you are. Nothing is asked.'],
      ['Already sent', 'The app remembers every picture and video it has sent, even after a gathering is cleared. Picking one again asks whether to skip it or add it anyway.'],
      ['Documenting', 'Tap a picture in a gathering to give it a title, date, place, people and a story (type it, or tap the keyboard microphone to speak it). Previous and Next move through the pictures. Tap Event to make the gathering an event, from the lists or a new one: every picture and video in the gathering is then filed under that event in IDA. A new event\'s date and place fill in any picture left blank; pictures with their own date or place keep them. People and places you add here go to IDA with the send.'],
+     ['Quicker choosing', 'Add people lets you tick several at once: search Smith, tap each Smith, then Add. Categories work the same way. Every list remembers your last search, already typed in (start typing to replace it).'],
      ['Face frames', 'On a picture\'s page, tap a person\'s name and choose Mark face in the picture. Tap the middle of their face, use Bigger or Smaller (or drag the box) until it fits, and Save. IDA gets the frame on that person. ⬚ after a name means the face is marked.'],
      ['Recordings', 'On a picture\'s page (or a new event\'s page) tap Record the story, then Start, tell it, and Stop. The recording goes to IDA with the picture. Tap Speakers to say who is talking; ▶ plays it back. The first time, allow the microphone.'],
      ['No date', 'A picture taken with Take Photo in the Add menu, and some pictures saved from messages or the web, have no date. The app asks if you just took them: Yes gives them today\'s date and, if you allow location, where you are. Items still marked No date get the import date in IDA and are marked Needs Date.'],
