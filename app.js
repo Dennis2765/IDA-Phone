@@ -159,11 +159,14 @@
   function back(to, text) { return h('button', { class: 'link', text: '◀ ' + (text || 'Back'), onclick: function () { go(to); } }); }
   function go(hash) { if (location.hash === hash) route(); else location.hash = hash; }
 
+  /* Redraw the same screen without jumping back to the top (after a change on the documenting pages). */
+  var stayY = null;
+  function stay() { stayY = window.scrollY; return route(); }
   async function route() {
     if (cleanup) { try { cleanup(); } catch (e) { /* ignore */ } cleanup = null; }
     freeUrls();
     var parts = (location.hash.replace(/^#\/?/, '') || '').split('/');
-    var v = $('view'); v.innerHTML = ''; window.scrollTo(0, 0);
+    var v = $('view'), keepY = stayY; stayY = null; v.innerHTML = ''; window.scrollTo(0, 0);
     try {
       if (parts[0] === 'g' && parts[1]) await screenGathering(parts[1]);
       else if (parts[0] === 'doc' && parts[2]) await screenDoc(parts[1], parts[2]);
@@ -173,6 +176,7 @@
       else if (parts[0] === 'pair') await screenPair();
       else if (parts[0] === 'help') screenHelp();
       else await screenHome();
+      if (keepY !== null) window.scrollTo(0, keepY);
     } catch (e) {
       v.appendChild(h('div', { class: 'card warn' }, [h('b', { text: 'Something went wrong. ' }), errText(e)]));
     }
@@ -585,8 +589,8 @@
     v.appendChild(h('div', { class: 'label', text: 'Place' }));
     var placeName = it.placeGid ? (findGid(places, it.placeGid) || { name: '(place not in the lists)' }).name : '';
     v.appendChild(pickRow('Choose a place', placeName, async function () {
-      var p = await choosePlace(id); if (p) { await save(function (x) { x.placeGid = p.gid; }); route(); }
-    }, async function () { await save(function (x) { delete x.placeGid; }); route(); }, ro));
+      var p = await choosePlace(id); if (p) { await save(function (x) { x.placeGid = p.gid; }); stay(); }
+    }, async function () { await save(function (x) { delete x.placeGid; }); stay(); }, ro));
 
     var cats = id && id.lists ? id.lists.categories : [];
     if (cats.length) {
@@ -594,8 +598,8 @@
       var catName = it.categoryGid ? (findGid(cats, it.categoryGid) || { name: '?' }).name : '';
       v.appendChild(pickRow('Choose a category', catName, async function () {
         var c = await pickOne('Category', cats, function (x) { return x.name; });
-        if (c) { await save(function (x) { x.categoryGid = c.gid; }); route(); }
-      }, async function () { await save(function (x) { delete x.categoryGid; }); route(); }, ro));
+        if (c) { await save(function (x) { x.categoryGid = c.gid; }); stay(); }
+      }, async function () { await save(function (x) { delete x.categoryGid; }); stay(); }, ro));
     }
 
     var names = await allNames(id);
@@ -605,7 +609,7 @@
     (it.people || []).forEach(function (pg) {
       var n = findGid(names, pg), b = isBelong(it, pg);
       var setBelong = function (val) { return async function () {
-        await save(function (x) { x.belongs = (x.belongs || []).filter(function (q) { return U(q) !== U(pg); }); if (val) x.belongs.push(pg); }); route(); }; };
+        await save(function (x) { x.belongs = (x.belongs || []).filter(function (q) { return U(q) !== U(pg); }); if (val) x.belongs.push(pg); }); stay(); }; };
       chips.appendChild(h('span', { class: 'chip' + (b ? ' belongs' : '') }, [
         h('button', { class: 'chipname', disabled: ro, text: (n ? personName(n) : '(person not in the lists)') + (b ? ' · belongs to' : ''), onclick: function () {
           menu(n ? personName(n) : 'Person', [
@@ -613,17 +617,17 @@
             { text: (b ? '✓ ' : '') + 'Belongs to (owns or took it, not in the picture)', run: setBelong(true) },
             { text: 'Remove from this picture', danger: true, run: async function () {
               await save(function (x) { x.people = (x.people || []).filter(function (q) { return U(q) !== U(pg); });
-                x.belongs = (x.belongs || []).filter(function (q) { return U(q) !== U(pg); }); }); route(); } }]);
+                x.belongs = (x.belongs || []).filter(function (q) { return U(q) !== U(pg); }); }); stay(); } }]);
         } }),
         ro ? null : h('button', { text: '✕', 'aria-label': 'Remove', onclick: async function () {
           await save(function (x) { x.people = (x.people || []).filter(function (q) { return U(q) !== U(pg); });
-            x.belongs = (x.belongs || []).filter(function (q) { return U(q) !== U(pg); }); }); route(); } })]));
+            x.belongs = (x.belongs || []).filter(function (q) { return U(q) !== U(pg); }); }); stay(); } })]));
     });
     v.appendChild(chips);
     if ((it.people || []).length && !ro) v.appendChild(h('div', { class: 'muted small-text', style: 'margin-bottom:8px', text: 'Tap a name to mark who the picture belongs to (owns or took it, but is not in it).' }));
     if (!ro) v.appendChild(h('button', { class: 'small', text: '＋ Add a person', onclick: async function () {
       var n = await choosePerson(id);
-      if (n) { await save(function (x) { x.people = x.people || []; if (!x.people.some(function (q) { return U(q) === U(n.gid); })) x.people.push(n.gid); }); route(); }
+      if (n) { await save(function (x) { x.people = x.people || []; if (!x.people.some(function (q) { return U(q) === U(n.gid); })) x.people.push(n.gid); }); stay(); }
     } }));
 
     v.appendChild(h('div', { class: 'label', text: 'Story' }));
@@ -650,11 +654,11 @@
       if (g.made) await dropPackages(g);
       g.updated = new Date().toISOString(); await put('gatherings', g);
     };
-    v.appendChild(h('p', { class: 'muted', text: 'An event groups these pictures in IDA, for example a wedding or a trip. A new event\'s date and place fill in any picture left blank.' }));
+    v.appendChild(h('p', { class: 'muted', text: 'An event groups pictures in IDA, for example a wedding or a trip. Every picture and video in this gathering is filed under the event you choose here. A new event\'s date and place fill in any picture where they were left blank; a picture with its own date or place keeps it.' }));
     var seg = h('div', { class: 'seg' });
     [['none', 'No event'], ['existing', 'From the lists'], ['new', 'New event']].forEach(function (o) {
       seg.appendChild(h('button', { class: ev.mode === o[0] ? 'on' : '', text: o[1], disabled: ro, onclick: async function () {
-        await saveEv(function (e) { e.mode = o[0]; if (o[0] === 'new' && !e.newGid) e.newGid = IDAPhone.newGuid(); }); route(); } }));
+        await saveEv(function (e) { e.mode = o[0]; if (o[0] === 'new' && !e.newGid) e.newGid = IDAPhone.newGuid(); }); stay(); } }));
     });
     v.appendChild(seg);
     if (ev.mode === 'existing') {
@@ -662,8 +666,8 @@
       v.appendChild(h('div', { class: 'label', text: 'Event' }));
       v.appendChild(pickRow('Choose an event', ev.existingGid ? ev.existingTitle : '', async function () {
         var e = await pickOne('Event', evs, function (x) { return x.title; });
-        if (e) { await saveEv(function (x) { x.existingGid = e.gid; x.existingTitle = e.title; }); route(); }
-      }, async function () { await saveEv(function (x) { delete x.existingGid; delete x.existingTitle; }); route(); }, ro));
+        if (e) { await saveEv(function (x) { x.existingGid = e.gid; x.existingTitle = e.title; }); stay(); }
+      }, async function () { await saveEv(function (x) { delete x.existingGid; delete x.existingTitle; }); stay(); }, ro));
     }
     if (ev.mode === 'new') {
       v.appendChild(h('div', { class: 'label', text: 'Title' }));
@@ -675,8 +679,8 @@
       var places = await allPlaces(id);
       v.appendChild(h('div', { class: 'label', text: 'Place' }));
       v.appendChild(pickRow('Choose a place', ev.placeGid ? (findGid(places, ev.placeGid) || { name: '?' }).name : '', async function () {
-        var p = await choosePlace(id); if (p) { await saveEv(function (x) { x.placeGid = p.gid; }); route(); }
-      }, async function () { await saveEv(function (x) { delete x.placeGid; }); route(); }, ro));
+        var p = await choosePlace(id); if (p) { await saveEv(function (x) { x.placeGid = p.gid; }); stay(); }
+      }, async function () { await saveEv(function (x) { delete x.placeGid; }); stay(); }, ro));
       v.appendChild(h('div', { class: 'label', text: 'Story' }));
       var st = h('textarea', { class: 'story', placeholder: 'What was the event?', disabled: ro });
       st.value = ev.story || '';
@@ -1312,7 +1316,7 @@
      ['Gather', 'New gathering opens your pictures. Pick as many pictures and videos as you like. Add more later with Add; ones already in the gathering are skipped. The ✕ removes an item from the gathering, never from Photos.'],
      ['Take picture with GPS', 'Opens the camera. Each picture you take gets today\'s date and, if you allow the app to use your location, where you are. Nothing is asked.'],
      ['Already sent', 'The app remembers every picture and video it has sent, even after a gathering is cleared. Picking one again asks whether to skip it or add it anyway.'],
-     ['Documenting', 'Tap a picture in a gathering to give it a title, date, place, people and a story (type it, or tap the keyboard microphone to speak it). Previous and Next move through the pictures. Tap Event to make the gathering an event from the lists, or a new one; IDA files every picture under it. People and places you add here go to IDA with the send.'],
+     ['Documenting', 'Tap a picture in a gathering to give it a title, date, place, people and a story (type it, or tap the keyboard microphone to speak it). Previous and Next move through the pictures. Tap Event to make the gathering an event, from the lists or a new one: every picture and video in the gathering is then filed under that event in IDA. A new event\'s date and place fill in any picture left blank; pictures with their own date or place keep them. People and places you add here go to IDA with the send.'],
      ['No date', 'A picture taken with Take Photo in the Add menu, and some pictures saved from messages or the web, have no date. The app asks if you just took them: Yes gives them today\'s date and, if you allow location, where you are. Items still marked No date get the import date in IDA and are marked Needs Date.'],
      ['Send', 'Send picks the IDA and the package size. Make packages locks them so only that IDA can open them. Share each package (email, Drive, Files...) or save it. On the computer put them all in IDA\'s Exchange\\Incoming folder and open them in IDA. IDA waits until it has every package of a send.'],
      ['Nothing is lost', 'Everything you pick is kept in this app on this phone until you clear it. On an iPhone, add the app to the Home Screen (Share, Add to Home Screen) so iOS keeps its storage.'],
