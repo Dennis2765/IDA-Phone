@@ -566,8 +566,20 @@
     if (n) { var m = await mine(); m.names.push(n); await saveMine(m); out.push(n); }
     return out;
   }
+  /* Events the phone can pick: from the lists, plus new events made here and already sent. */
+  async function allEvents(id) {
+    var listEvs = id && id.lists ? id.lists.events : [], myEvs = (await mine()).events.slice(), seenEv = {};
+    (await getAll('gatherings')).forEach(function (og) {
+      if (og.sent && og.event && og.event.mode === 'new' && og.event.newGid && !findGid(myEvs, og.event.newGid))
+        myEvs.push({ gid: og.event.newGid, title: og.event.title || og.name });
+    });
+    listEvs.forEach(function (x) { seenEv[U(x.gid)] = 1; });
+    return listEvs.concat(myEvs.filter(function (x) { return !seenEv[U(x.gid)]; }))
+      .sort(function (a, b) { return (a.title || '').localeCompare(b.title || ''); });
+  }
   function categoriesOf(it) { return it.categories || (it.categoryGid ? [it.categoryGid] : []); }
-  function documented(it) { return !!(it.title || it.story || it.placeGid || categoriesOf(it).length || (it.people && it.people.length) || (it.recordings && it.recordings.length)); }
+  function documented(it) { if (it.events && it.events.length) return true; return documented0(it); }
+  function documented0(it) { return !!(it.title || it.story || it.placeGid || categoriesOf(it).length || (it.people && it.people.length) || (it.recordings && it.recordings.length)); }
   function dateInputs(d, readOnly, onSave) {
     var mk = function (ph, val, w) { return h('input', { type: 'number', inputmode: 'numeric', placeholder: ph, value: val || '', style: 'width:' + w, disabled: readOnly }); };
     var y = mk('Year', d && d.year, '40%'), m = mk('Month', d && d.month, '28%'), dd = mk('Day', d && d.day, '28%');
@@ -682,6 +694,29 @@
       }
     } }));
 
+    // Events: the gathering's event, plus others just for this picture (e.g. Family Photos).
+    v.appendChild(h('div', { class: 'label', text: 'Events' }));
+    var evChips = h('div', { class: 'chips' }), evAll = await allEvents(id), myEvents = it.events || [];
+    var ge = g.event, gEventGid = ge && ge.mode === 'existing' ? ge.existingGid : (ge && ge.mode === 'new' ? ge.newGid : null);
+    if (gEventGid) evChips.appendChild(h('span', { class: 'chip fixed' }, [(ge.mode === 'new' ? (ge.title || 'New event') : ge.existingTitle) + ' · whole gathering']));
+    myEvents.forEach(function (eg) {
+      var e = findGid(evAll, eg);
+      evChips.appendChild(h('span', { class: 'chip' }, [e ? e.title : '(event not in the lists)',
+        ro ? null : h('button', { text: '✕', 'aria-label': 'Remove', onclick: async function () {
+          await save(function (x) { x.events = (x.events || []).filter(function (q) { return U(q) !== U(eg); }); }); stay(); } })]));
+    });
+    v.appendChild(evChips);
+    if (!gEventGid && !myEvents.length) v.appendChild(h('div', { class: 'muted small-text', text: 'None. Use Event on the gathering for all its pictures, or add events just for this picture.' }));
+    if (!ro) v.appendChild(h('button', { class: 'small', text: '＋ Add to other events', onclick: async function () {
+      var chosen = await pickOne('Add to events', evAll.filter(function (e) { return !gEventGid || U(e.gid) !== U(gEventGid); }),
+        function (x) { return x.title; }, null, null, { memory: 'events', multi: true, already: myEvents });
+      if (chosen && chosen.length) {
+        await save(function (x) { x.events = x.events || [];
+          chosen.forEach(function (e) { if (!x.events.some(function (q) { return U(q) === U(e.gid); })) x.events.push(e.gid); }); });
+        stay();
+      }
+    } }));
+
     v.appendChild(h('div', { class: 'label', text: 'Story' }));
     var story = h('textarea', { class: 'story', placeholder: 'What is happening here? Who took it?', disabled: ro });
     story.value = it.story || '';
@@ -717,15 +752,7 @@
     });
     v.appendChild(seg);
     if (ev.mode === 'existing') {
-      var listEvs = id && id.lists ? id.lists.events : [], myEvs = (await mine()).events.slice(), seenEv = {};
-      // Also new events from gatherings sent before this list was kept.
-      (await getAll('gatherings')).forEach(function (og) {
-        if (og.sent && og.event && og.event.mode === 'new' && og.event.newGid && !findGid(myEvs, og.event.newGid))
-          myEvs.push({ gid: og.event.newGid, title: og.event.title || og.name });
-      });
-      listEvs.forEach(function (x) { seenEv[U(x.gid)] = 1; });
-      var evs = listEvs.concat(myEvs.filter(function (x) { return !seenEv[U(x.gid)]; }))
-        .sort(function (a, b) { return (a.title || '').localeCompare(b.title || ''); });
+      var evs = await allEvents(id);
       v.appendChild(h('div', { class: 'label', text: 'Event' }));
       v.appendChild(pickRow('Choose an event', ev.existingGid ? ev.existingTitle : '', async function () {
         var e = await pickOne('Event', evs, function (x) { return x.title; }, null, null, { memory: 'events' });
@@ -764,7 +791,7 @@
   }
   /* The send description: items with their documenting, plus the people, places and event they use. */
   async function buildSend(g, sendItems, itemsById, id) {
-    var lists = id.lists || { names: [], places: [], events: [] }, my = await mine();
+    var lists = id.lists || { names: [], places: [], events: [] }, my = await mine(), evAllForSend = await allEvents(id);
     var send = { items: sendItems, newNames: [], newPlaces: [], known: { names: [], places: [], events: [] }, events: [] };
     var usedN = {}, usedP = {};
     sendItems.forEach(function (si) {
@@ -794,7 +821,16 @@
         if ((it.belongs || []).some(function (q) { return U(q) === U(pg); })) return { gid: pg, belongs: true };
         var fr = it.kind === 'picture' && it.frames ? it.frames[pg] : null;
         return fr ? { gid: pg, frame: fr } : pg; });
-      si.eventGid = eventGid || undefined;
+      // The gathering's event first (IDA takes date and place from it), then this picture's others.
+      var evList = eventGid ? [eventGid] : [];
+      (it.events || []).forEach(function (eg) {
+        if (evList.some(function (q) { return U(q) === U(eg); })) return;
+        evList.push(eg);
+        if (!send.known.events.some(function (k) { return U(k.gid) === U(eg); }) && !send.events.some(function (k) { return U(k.gid) === U(eg); })) {
+          var e = findGid(evAllForSend, eg); send.known.events.push({ gid: eg, title: e ? e.title : '' });
+        }
+      });
+      si.events = evList;
     });
     return send;
   }
@@ -1624,6 +1660,7 @@
      ['Take picture with GPS', 'Opens the camera. Each picture you take gets today\'s date and, if you allow the app to use your location, where you are. Nothing is asked.'],
      ['Already sent', 'The app remembers every picture and video it has sent, even after a gathering is cleared. Picking one again asks whether to skip it or add it anyway.'],
      ['Documenting', 'Tap a picture in a gathering to give it a title, date, place, people and a story (type it, or tap the keyboard microphone to speak it). Previous and Next move through the pictures. Tap Event to make the gathering an event, from the lists or a new one: every picture and video in the gathering is then filed under that event in IDA. A new event\'s date and place fill in any picture left blank; pictures with their own date or place keep them. People and places you add here go to IDA with the send.'],
+     ['More than one event', 'Event on the gathering files every picture under one event. A picture can also go into other events of its own: on its page, under Events, tap Add to other events (for example Family Photos for the best picture of a birthday).'],
      ['Quicker choosing', 'Add people lets you tick several at once: search Smith, tap each Smith, then Add. Categories work the same way. Every list remembers your last search, already typed in (start typing to replace it).'],
      ['Face frames', 'On a picture\'s page, tap a person\'s name and choose Mark face in the picture. Tap the middle of their face, use Bigger or Smaller (or drag the box) until it fits, and Save. IDA gets the frame on that person. ⬚ after a name means the face is marked.'],
      ['Recordings', 'On a picture\'s page (or a new event\'s page) tap Record the story, then Start, tell it, and Stop. The recording goes to IDA with the picture. Tap Speakers to say who is talking; ▶ plays it back. The first time, allow the microphone.'],
