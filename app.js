@@ -440,7 +440,7 @@
         box.innerHTML = '';
         var t = q.value.trim().toLowerCase(), shown = 0;
         if (newText) box.appendChild(h('button', { text: '＋ ' + newText + (t ? ': ' + q.value.trim() : ''), onclick: function () { done({ isNew: true, text: q.value.trim() }); } }));
-        for (var i = 0; i < list.length && shown < 80; i++) {
+        for (var i = 0; i < list.length; i++) {
           var x = list[i], lab = labelOf(x), sub = subOf ? subOf(x) : '';
           if (t && (lab + ' ' + sub).toLowerCase().indexOf(t) < 0) continue;
           shown++;
@@ -575,13 +575,26 @@
     var names = await allNames(id);
     v.appendChild(h('div', { class: 'label', text: 'People' }));
     var chips = h('div', { class: 'chips' });
+    var isBelong = function (x, pg) { return (x.belongs || []).some(function (q) { return U(q) === U(pg); }); };
     (it.people || []).forEach(function (pg) {
-      var n = findGid(names, pg);
-      chips.appendChild(h('span', { class: 'chip' }, [n ? personName(n) : '(person not in the lists)',
+      var n = findGid(names, pg), b = isBelong(it, pg);
+      var setBelong = function (val) { return async function () {
+        await save(function (x) { x.belongs = (x.belongs || []).filter(function (q) { return U(q) !== U(pg); }); if (val) x.belongs.push(pg); }); route(); }; };
+      chips.appendChild(h('span', { class: 'chip' + (b ? ' belongs' : '') }, [
+        h('button', { class: 'chipname', disabled: ro, text: (n ? personName(n) : '(person not in the lists)') + (b ? ' · belongs to' : ''), onclick: function () {
+          menu(n ? personName(n) : 'Person', [
+            { text: (b ? '' : '✓ ') + 'In the picture', run: setBelong(false) },
+            { text: (b ? '✓ ' : '') + 'Belongs to (owns or took it, not in the picture)', run: setBelong(true) },
+            { text: 'Remove from this picture', danger: true, run: async function () {
+              await save(function (x) { x.people = (x.people || []).filter(function (q) { return U(q) !== U(pg); });
+                x.belongs = (x.belongs || []).filter(function (q) { return U(q) !== U(pg); }); }); route(); } }]);
+        } }),
         ro ? null : h('button', { text: '✕', 'aria-label': 'Remove', onclick: async function () {
-          await save(function (x) { x.people = (x.people || []).filter(function (q) { return U(q) !== U(pg); }); }); route(); } })]));
+          await save(function (x) { x.people = (x.people || []).filter(function (q) { return U(q) !== U(pg); });
+            x.belongs = (x.belongs || []).filter(function (q) { return U(q) !== U(pg); }); }); route(); } })]));
     });
     v.appendChild(chips);
+    if ((it.people || []).length && !ro) v.appendChild(h('div', { class: 'muted small-text', style: 'margin-bottom:8px', text: 'Tap a name to mark who the picture belongs to (owns or took it, but is not in it).' }));
     if (!ro) v.appendChild(h('button', { class: 'small', text: '＋ Add a person', onclick: async function () {
       var n = await choosePerson(id);
       if (n) { await save(function (x) { x.people = x.people || []; if (!x.people.some(function (q) { return U(q) === U(n.gid); })) x.people.push(n.gid); }); route(); }
@@ -681,7 +694,9 @@
     sendItems.forEach(function (si) {
       var it = itemsById[si.gid];
       si.title = it.title; si.story = it.story; si.placeGid = it.placeGid; si.categoryGid = it.categoryGid;
-      si.people = it.people || []; si.eventGid = eventGid || undefined;
+      si.people = (it.people || []).map(function (pg) {
+        return (it.belongs || []).some(function (q) { return U(q) === U(pg); }) ? { gid: pg, belongs: true } : pg; });
+      si.eventGid = eventGid || undefined;
     });
     return send;
   }

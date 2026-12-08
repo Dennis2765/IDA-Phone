@@ -94,3 +94,5 @@ textarea.story { font-family: inherit; font-size: 18px; min-height: 130px; }
 .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
 .chip { display: inline-flex; align-items: center; gap: 4px; background: var(--soft); border: 2px solid #c9dbef; border-radius: 22px; padding: 4px 4px 4px 12px; font-size: 17px; }
 .chip button { border: 0; background: none; color: var(--muted); font-size: 18px; min-width: 36px; min-height: 36px; cursor: pointer; }
+.chip .chipname { border: 0; background: none; font: inherit; font-size: 17px; color: var(--ink); padding: 4px 2px; min-width: 0; min-height: 36px; cursor: pointer; text-align: left; }
+.chip.belongs { background: var(--yellow); border-color: #ecd76a; }
