@@ -437,7 +437,7 @@
      A gathering can be an event: one from the lists, or a new one made here.
      People and places made on the phone are kept (kv 'mine') so they can be picked
      again, until a lists file from IDA carries them. */
-  async function mine() { return (await kvGet('mine')) || { names: [], places: [] }; }
+  async function mine() { var m = (await kvGet('mine')) || { names: [], places: [] }; m.events = m.events || []; return m; }
   async function saveMine(m) { await kvSet('mine', m); }
   function U(gidText) { return String(gidText || '').toUpperCase(); }
   function personName(n) {
@@ -669,7 +669,15 @@
     });
     v.appendChild(seg);
     if (ev.mode === 'existing') {
-      var evs = id && id.lists ? id.lists.events : [];
+      var listEvs = id && id.lists ? id.lists.events : [], myEvs = (await mine()).events.slice(), seenEv = {};
+      // Also new events from gatherings sent before this list was kept.
+      (await getAll('gatherings')).forEach(function (og) {
+        if (og.sent && og.event && og.event.mode === 'new' && og.event.newGid && !findGid(myEvs, og.event.newGid))
+          myEvs.push({ gid: og.event.newGid, title: og.event.title || og.name });
+      });
+      listEvs.forEach(function (x) { seenEv[U(x.gid)] = 1; });
+      var evs = listEvs.concat(myEvs.filter(function (x) { return !seenEv[U(x.gid)]; }))
+        .sort(function (a, b) { return (a.title || '').localeCompare(b.title || ''); });
       v.appendChild(h('div', { class: 'label', text: 'Event' }));
       v.appendChild(pickRow('Choose an event', ev.existingGid ? ev.existingTitle : '', async function () {
         var e = await pickOne('Event', evs, function (x) { return x.title; });
@@ -1068,6 +1076,11 @@
         g.sent = { when: new Date().toISOString(), idaId: g.made.idaId, idaName: d ? d.name : 'IDA', count: g.made.count, presetName: presetOf(s, g.made.presetId).name };
         await put('gatherings', g);
         for (var k = 0; k < g.shas.length; k++) await put('sent', { sha: g.shas[k], when: g.sent.when, idaId: g.sent.idaId, idaName: g.sent.idaName });
+        // A new event made here can be picked again in later gatherings, until a lists file from IDA carries it.
+        if (g.event && g.event.mode === 'new' && g.event.newGid) {
+          var me = await mine();
+          if (!findGid(me.events, g.event.newGid)) { me.events.push({ gid: g.event.newGid, title: g.event.title || g.name }); await saveMine(me); }
+        }
       }
       if (goHome) go('#/');
     }
@@ -1458,6 +1471,7 @@
       var m = await mine(), inN = {}, inP = {};
       id.lists.names.forEach(function (n) { inN[U(n.gid)] = 1; }); id.lists.places.forEach(function (p) { inP[U(p.gid)] = 1; });
       m.names = m.names.filter(function (n) { return !inN[U(n.gid)]; }); m.places = m.places.filter(function (p) { return !inP[U(p.gid)]; });
+      var inE = {}; id.lists.events.forEach(function (e) { inE[U(e.gid)] = 1; }); m.events = m.events.filter(function (e) { return !inE[U(e.gid)]; });
       await saveMine(m);
       toast('Lists opened: ' + plural(id.lists.names.length, 'name') + ', ' + plural(id.lists.places.length, 'place') + '.');
       route();
