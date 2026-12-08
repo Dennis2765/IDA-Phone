@@ -149,6 +149,8 @@
     var v = $('view'); v.innerHTML = ''; window.scrollTo(0, 0);
     try {
       if (parts[0] === 'g' && parts[1]) await screenGathering(parts[1]);
+      else if (parts[0] === 'doc' && parts[2]) await screenDoc(parts[1], parts[2]);
+      else if (parts[0] === 'ev' && parts[1]) await screenEvent(parts[1]);
       else if (parts[0] === 'send' && parts[1]) await screenSend(parts[1]);
       else if (parts[0] === 'settings') await screenSettings();
       else if (parts[0] === 'pair') await screenPair();
@@ -373,14 +375,18 @@
     }
     v.appendChild(h('div', { class: 'row', style: 'margin-bottom:12px' }, [h('div', { class: 'grow muted', text:
       [plural(c.pictures, 'picture'), plural(c.videos, 'video')].join(', ') })]));
+    v.appendChild(h('button', { class: 'gath evcard', onclick: function () { go('#/ev/' + g.id); } }, [
+      h('div', { class: 'grow' }, [h('b', { text: '📅 Event' }), h('span', { class: 'muted small-text', text: eventLine(g) })]), h('span', { class: 'chev', text: '›' })]));
     var grid = h('div', { class: 'grid' });
     for (var i = 0; i < g.items.length; i++) {
       var it = await get('items', g.items[i]);
       if (!it) continue;
-      grid.appendChild(h('div', { class: 'tile' }, [
+      grid.appendChild(h('div', { class: 'tile', onclick: (function (itemId) { return function (e) {
+        if (e.target.closest && e.target.closest('.x')) return; go('#/doc/' + g.id + '/' + itemId); }; })(it.id) }, [
         it.thumb ? h('img', { src: blobUrl(it.thumb), alt: it.name }) : h('div', { class: 'nothumb', text: it.name }),
         it.kind === 'video' ? h('span', { class: 'vid', text: '▶ ' + dur(it.duration) }) : null,
         it.codec === 'hevc' ? h('span', { class: 'hevc', text: 'IDA can\'t play' }) : (it.date ? null : h('span', { class: 'nodate', text: 'No date' })),
+        documented(it) ? h('span', { class: 'docd', text: '✎' }) : null,
         g.sent ? null : h('button', { class: 'x', 'aria-label': 'Remove', text: '✕', onclick: (function (itemId) { return function () { removeItem(g.id, itemId); }; })(it.id) })]));
     }
     if (!g.sent) {
@@ -388,7 +394,7 @@
       grid.appendChild(h('button', { class: 'tile add', text: '📷 Take picture with GPS', onclick: function () { openCamera(g.id); } }));
     }
     v.appendChild(grid);
-    v.appendChild(h('p', { class: 'muted small-text', style: 'margin-top:16px', text: 'The ✕ removes an item from this gathering only, never from Photos.' }));
+    v.appendChild(h('p', { class: 'muted small-text', style: 'margin-top:16px', text: 'Tap a picture to document it: title, date, place, people and story. ✎ marks the ones documented. The ✕ removes an item from this gathering only, never from Photos.' }));
     var noDate = 0;
     for (var j = 0; j < g.items.length; j++) { var nd = await get('items', g.items[j]); if (nd && !nd.date) noDate++; }
     if (noDate) v.appendChild(h('p', { class: 'muted small-text', text: plural(noDate, 'item') + ' marked No date carry no date of their own. ' +
@@ -397,6 +403,287 @@
       h('button', { class: 'btn primary', text: 'Share again', onclick: function () { go('#/send/' + g.id); } })]);
     else setBottom([h('button', { class: 'btn', text: '+ Add', onclick: function () { openPicker(g.id); } }),
       h('button', { class: 'btn primary', text: 'Send ›', disabled: !g.items.length, onclick: function () { go('#/send/' + g.id); } })]);
+  }
+  /* ---------- 2b. Documenting (Dec 7 2026) ----------
+     Each picture or video: title, date, place, category (home phone only), people, story.
+     A gathering can be an event: one from the lists, or a new one made here.
+     People and places made on the phone are kept (kv 'mine') so they can be picked
+     again, until a lists file from IDA carries them. */
+  async function mine() { return (await kvGet('mine')) || { names: [], places: [] }; }
+  async function saveMine(m) { await kvSet('mine', m); }
+  function U(gidText) { return String(gidText || '').toUpperCase(); }
+  function personName(n) {
+    return [n.first, n.middle, n.last].filter(Boolean).join(' ') + (n.maiden ? ' (' + n.maiden + ')' : '') + (n.suffix ? ' ' + n.suffix : '');
+  }
+  function personYears(n) { return n.born || n.died ? (n.born || '?') + ' to ' + (n.died || '') : ''; }
+  async function allNames(id) {
+    var L = id && id.lists ? id.lists.names : [], m = await mine(), seen = {};
+    L.forEach(function (n) { seen[U(n.gid)] = 1; });
+    return L.concat(m.names.filter(function (n) { return !seen[U(n.gid)]; }))
+      .sort(function (a, b) { return ((a.last || '') + ' ' + (a.first || '')).localeCompare((b.last || '') + ' ' + (b.first || '')); });
+  }
+  async function allPlaces(id) {
+    var L = id && id.lists ? id.lists.places : [], m = await mine(), seen = {};
+    L.forEach(function (p) { seen[U(p.gid)] = 1; });
+    return L.concat(m.places.filter(function (p) { return !seen[U(p.gid)]; }))
+      .sort(function (a, b) { return (a.name || '').localeCompare(b.name || ''); });
+  }
+  function findGid(list, gid) { return (list || []).filter(function (x) { return U(x.gid) === U(gid); })[0] || null; }
+
+  /* Search a list and pick one. Returns the entry, {isNew, text} for the New line, or null. */
+  function pickOne(title, list, labelOf, subOf, newText) {
+    return modal(function (s, done) {
+      s.appendChild(h('h2', { text: title }));
+      var q = h('input', { type: 'text', placeholder: 'Type to search', autocomplete: 'off' });
+      var box = h('div', { class: 'list' });
+      var draw = function () {
+        box.innerHTML = '';
+        var t = q.value.trim().toLowerCase(), shown = 0;
+        if (newText) box.appendChild(h('button', { text: '＋ ' + newText + (t ? ': ' + q.value.trim() : ''), onclick: function () { done({ isNew: true, text: q.value.trim() }); } }));
+        for (var i = 0; i < list.length && shown < 80; i++) {
+          var x = list[i], lab = labelOf(x), sub = subOf ? subOf(x) : '';
+          if (t && (lab + ' ' + sub).toLowerCase().indexOf(t) < 0) continue;
+          shown++;
+          box.appendChild(h('button', { onclick: (function (y) { return function () { done(y); }; })(x) },
+            [lab, sub ? h('span', { class: 'muted small-text', text: '   ' + sub }) : null]));
+        }
+        if (!shown) box.appendChild(h('div', { class: 'empty', text: list.length ? 'Nothing matches.' : 'The list is empty. Open a lists file from IDA in Settings.' }));
+      };
+      q.addEventListener('input', draw);
+      s.appendChild(q); s.appendChild(box); draw();
+      s.appendChild(h('div', { class: 'btns' }, [h('button', { class: 'btn', text: 'Cancel', onclick: function () { done(null); } })]));
+    });
+  }
+  /* A new person. IDA needs a first or last name, and Man, Woman or Not sure. */
+  function askPerson(text) {
+    var parts = String(text || '').split(/\s+/).filter(Boolean);
+    return modal(function (s, done) {
+      s.appendChild(h('h2', { text: 'New person' }));
+      var f = function (label, value, type) {
+        var inp = h('input', { type: type || 'text', value: value || '', autocomplete: 'off' });
+        s.appendChild(h('div', { class: 'label', text: label })); s.appendChild(inp); return inp;
+      };
+      var first = f('First name', parts.length > 1 ? parts.slice(0, -1).join(' ') : parts[0]);
+      var middle = f('Middle name');
+      var last = f('Last name', parts.length > 1 ? parts[parts.length - 1] : '');
+      var maiden = f('Maiden name (if any)');
+      var born = f('Year born (if known)', '', 'number');
+      var sex = '';
+      s.appendChild(h('div', { class: 'label', text: 'Man or woman' }));
+      var seg = h('div', { class: 'seg' });
+      [['M', 'Man'], ['F', 'Woman'], ['U', 'Not sure']].forEach(function (o) {
+        seg.appendChild(h('button', { text: o[1], onclick: function (e) {
+          sex = o[0]; Array.prototype.forEach.call(seg.children, function (b) { b.className = ''; }); e.target.className = 'on'; } }));
+      });
+      s.appendChild(seg);
+      s.appendChild(h('div', { class: 'btns' }, [h('button', { class: 'btn', text: 'Cancel', onclick: function () { done(null); } }),
+        h('button', { class: 'btn primary', text: 'Add', onclick: function () {
+          if (!first.value.trim() && !last.value.trim()) { toast('Type a first or last name.'); return; }
+          if (!sex) { toast('Choose Man, Woman or Not sure.'); return; }
+          done({ gid: IDAPhone.newGuid(), first: first.value.trim(), middle: middle.value.trim(), last: last.value.trim(),
+            maiden: maiden.value.trim(), suffix: '', sex: sex, born: born.value.trim(), died: '' });
+        } })]));
+    });
+  }
+  async function choosePlace(id, title) {
+    var places = await allPlaces(id);
+    var p = await pickOne(title || 'Place', places, function (x) { return x.name; }, null, 'New place');
+    if (!p) return null;
+    if (p.isNew) {
+      var name = await askText('New place', p.text, 'Add');
+      if (!name) return null;
+      var m = await mine(); p = { gid: IDAPhone.newGuid(), name: name }; m.places.push(p); await saveMine(m);
+    }
+    return p;
+  }
+  async function choosePerson(id) {
+    var names = await allNames(id);
+    var n = await pickOne('Add a person', names, personName, personYears, 'New person');
+    if (!n) return null;
+    if (n.isNew) {
+      n = await askPerson(n.text);
+      if (!n) return null;
+      var m = await mine(); m.names.push(n); await saveMine(m);
+    }
+    return n;
+  }
+  function documented(it) { return !!(it.title || it.story || it.placeGid || it.categoryGid || (it.people && it.people.length)); }
+  function dateInputs(d, readOnly, onSave) {
+    var mk = function (ph, val, w) { return h('input', { type: 'number', inputmode: 'numeric', placeholder: ph, value: val || '', style: 'width:' + w, disabled: readOnly }); };
+    var y = mk('Year', d && d.year, '40%'), m = mk('Month', d && d.month, '28%'), dd = mk('Day', d && d.day, '28%');
+    var save = function () {
+      var Y = parseInt(y.value, 10), M = parseInt(m.value, 10), D = parseInt(dd.value, 10);
+      if (!Y) { onSave(null); return; }
+      if (Y < 1800 || Y > 2200) { toast('That year does not look right.'); return; }
+      if (M && (M < 1 || M > 12)) { toast('Month is 1 to 12.'); return; }
+      if (D && (D < 1 || D > 31)) { toast('Day is 1 to 31.'); return; }
+      onSave({ year: Y, month: M || undefined, day: M && D ? D : undefined });
+    };
+    [y, m, dd].forEach(function (i) { i.addEventListener('change', save); });
+    return h('div', { class: 'row', style: 'gap:8px' }, [y, m, dd]);
+  }
+  function pickRow(label, value, onPick, onClear, readOnly) {
+    return h('div', { class: 'row' }, [
+      h('button', { class: 'small grow', style: 'text-align:left', text: value || label, disabled: readOnly, onclick: onPick }),
+      value && !readOnly ? h('button', { class: 'small', text: '✕', 'aria-label': 'Clear', onclick: onClear }) : null]);
+  }
+
+  /* One picture or video. */
+  async function screenDoc(gid, itemId) {
+    var g = await get('gatherings', gid), it = await get('items', itemId), id = await identity();
+    if (!g || !it) { go('#/g/' + gid); return; }
+    var idx = g.items.indexOf(itemId), ro = !!g.sent, v = $('view');
+    setTop(back('#/g/' + gid, 'Done'), (it.kind === 'video' ? 'Video ' : 'Picture ') + (idx + 1) + ' of ' + g.items.length, null);
+    var save = async function (change) {
+      it = await get('items', itemId); change(it); await put('items', it);
+      var gg = await get('gatherings', gid);
+      if (gg.made) await dropPackages(gg);
+      gg.updated = new Date().toISOString(); await put('gatherings', gg);
+    };
+    var pic = h('img', { class: 'docpic', alt: '' });
+    pic.src = it.kind === 'picture' ? blobUrl(it.blob) : (it.thumb ? blobUrl(it.thumb) : '');
+    if (it.kind === 'picture' && it.thumb) pic.addEventListener('error', function () { pic.src = blobUrl(it.thumb); }, { once: true });
+    v.appendChild(pic);
+    if (ro) v.appendChild(h('div', { class: 'card good small-text', text: 'This gathering was sent, so its documenting can no longer be changed here.' }));
+
+    v.appendChild(h('div', { class: 'label', text: 'Title' }));
+    var title = h('input', { type: 'text', value: it.title || '', placeholder: it.name, disabled: ro });
+    title.addEventListener('change', function () { save(function (x) { x.title = title.value.trim(); }); });
+    v.appendChild(title);
+
+    v.appendChild(h('div', { class: 'label', text: 'Date' }));
+    v.appendChild(dateInputs(it.date, ro, function (d) { save(function (x) { x.date = d; }); }));
+    if (!it.date && g.event && g.event.mode === 'new' && g.event.date) v.appendChild(h('div', { class: 'muted small-text', text: 'Left blank, the event\'s date is used.' }));
+
+    var places = await allPlaces(id);
+    v.appendChild(h('div', { class: 'label', text: 'Place' }));
+    var placeName = it.placeGid ? (findGid(places, it.placeGid) || { name: '(place not in the lists)' }).name : '';
+    v.appendChild(pickRow('Choose a place', placeName, async function () {
+      var p = await choosePlace(id); if (p) { await save(function (x) { x.placeGid = p.gid; }); route(); }
+    }, async function () { await save(function (x) { delete x.placeGid; }); route(); }, ro));
+
+    var cats = id && id.lists ? id.lists.categories : [];
+    if (cats.length) {
+      v.appendChild(h('div', { class: 'label', text: 'Category' }));
+      var catName = it.categoryGid ? (findGid(cats, it.categoryGid) || { name: '?' }).name : '';
+      v.appendChild(pickRow('Choose a category', catName, async function () {
+        var c = await pickOne('Category', cats, function (x) { return x.name; });
+        if (c) { await save(function (x) { x.categoryGid = c.gid; }); route(); }
+      }, async function () { await save(function (x) { delete x.categoryGid; }); route(); }, ro));
+    }
+
+    var names = await allNames(id);
+    v.appendChild(h('div', { class: 'label', text: 'People' }));
+    var chips = h('div', { class: 'chips' });
+    (it.people || []).forEach(function (pg) {
+      var n = findGid(names, pg);
+      chips.appendChild(h('span', { class: 'chip' }, [n ? personName(n) : '(person not in the lists)',
+        ro ? null : h('button', { text: '✕', 'aria-label': 'Remove', onclick: async function () {
+          await save(function (x) { x.people = (x.people || []).filter(function (q) { return U(q) !== U(pg); }); }); route(); } })]));
+    });
+    v.appendChild(chips);
+    if (!ro) v.appendChild(h('button', { class: 'small', text: '＋ Add a person', onclick: async function () {
+      var n = await choosePerson(id);
+      if (n) { await save(function (x) { x.people = x.people || []; if (!x.people.some(function (q) { return U(q) === U(n.gid); })) x.people.push(n.gid); }); route(); }
+    } }));
+
+    v.appendChild(h('div', { class: 'label', text: 'Story' }));
+    var story = h('textarea', { class: 'story', placeholder: 'What is happening here? Who took it?', disabled: ro });
+    story.value = it.story || '';
+    story.addEventListener('change', function () { save(function (x) { x.story = story.value.trim(); }); });
+    v.appendChild(story);
+    if (!ro) v.appendChild(h('div', { class: 'muted small-text', text: 'To speak instead of typing, tap the microphone on the keyboard.' }));
+    cleanup = function () { if (story.value.trim() !== (it.story || '')) save(function (x) { x.story = story.value.trim(); }); };
+
+    var prev = g.items[idx - 1], next = g.items[idx + 1];
+    setBottom([h('button', { class: 'btn', text: '◀ Previous', disabled: !prev, onclick: function () { go('#/doc/' + gid + '/' + prev); } }),
+      h('button', { class: 'btn primary', text: next ? 'Next ▶' : 'Done', onclick: function () { go(next ? '#/doc/' + gid + '/' + next : '#/g/' + gid); } })]);
+  }
+
+  /* The gathering as an event. */
+  async function screenEvent(gid) {
+    var g = await get('gatherings', gid), id = await identity();
+    if (!g) { go('#/'); return; }
+    var ro = !!g.sent, v = $('view'), ev = g.event || { mode: 'none' };
+    setTop(back('#/g/' + gid, 'Done'), 'Event', null);
+    var saveEv = async function (change) {
+      g = await get('gatherings', gid); g.event = g.event || { mode: 'none' }; change(g.event);
+      if (g.made) await dropPackages(g);
+      g.updated = new Date().toISOString(); await put('gatherings', g);
+    };
+    v.appendChild(h('p', { class: 'muted', text: 'An event groups these pictures in IDA, for example a wedding or a trip. A new event\'s date and place fill in any picture left blank.' }));
+    var seg = h('div', { class: 'seg' });
+    [['none', 'No event'], ['existing', 'From the lists'], ['new', 'New event']].forEach(function (o) {
+      seg.appendChild(h('button', { class: ev.mode === o[0] ? 'on' : '', text: o[1], disabled: ro, onclick: async function () {
+        await saveEv(function (e) { e.mode = o[0]; if (o[0] === 'new' && !e.newGid) e.newGid = IDAPhone.newGuid(); }); route(); } }));
+    });
+    v.appendChild(seg);
+    if (ev.mode === 'existing') {
+      var evs = id && id.lists ? id.lists.events : [];
+      v.appendChild(h('div', { class: 'label', text: 'Event' }));
+      v.appendChild(pickRow('Choose an event', ev.existingGid ? ev.existingTitle : '', async function () {
+        var e = await pickOne('Event', evs, function (x) { return x.title; });
+        if (e) { await saveEv(function (x) { x.existingGid = e.gid; x.existingTitle = e.title; }); route(); }
+      }, async function () { await saveEv(function (x) { delete x.existingGid; delete x.existingTitle; }); route(); }, ro));
+    }
+    if (ev.mode === 'new') {
+      v.appendChild(h('div', { class: 'label', text: 'Title' }));
+      var t = h('input', { type: 'text', value: ev.title || '', placeholder: 'For example: Summer picnic', disabled: ro });
+      t.addEventListener('change', function () { saveEv(function (x) { x.title = t.value.trim(); }); });
+      v.appendChild(t);
+      v.appendChild(h('div', { class: 'label', text: 'Date' }));
+      v.appendChild(dateInputs(ev.date, ro, function (d) { saveEv(function (x) { x.date = d; }); }));
+      var places = await allPlaces(id);
+      v.appendChild(h('div', { class: 'label', text: 'Place' }));
+      v.appendChild(pickRow('Choose a place', ev.placeGid ? (findGid(places, ev.placeGid) || { name: '?' }).name : '', async function () {
+        var p = await choosePlace(id); if (p) { await saveEv(function (x) { x.placeGid = p.gid; }); route(); }
+      }, async function () { await saveEv(function (x) { delete x.placeGid; }); route(); }, ro));
+      v.appendChild(h('div', { class: 'label', text: 'Story' }));
+      var st = h('textarea', { class: 'story', placeholder: 'What was the event?', disabled: ro });
+      st.value = ev.story || '';
+      st.addEventListener('change', function () { saveEv(function (x) { x.story = st.value.trim(); }); });
+      v.appendChild(st);
+      cleanup = function () { if (st.value.trim() !== (ev.story || '')) saveEv(function (x) { x.story = st.value.trim(); }); };
+    }
+    setBottom([h('button', { class: 'btn primary', text: 'Done', onclick: function () { go('#/g/' + gid); } })]);
+  }
+  function eventLine(g) {
+    var e = g.event;
+    if (!e || e.mode === 'none') return 'No event. Tap to make these pictures an event.';
+    if (e.mode === 'existing') return e.existingGid ? e.existingTitle : 'From the lists: tap to choose it.';
+    return 'New: ' + (e.title || '(no title yet)') + (e.date ? ', ' + e.date.year : '');
+  }
+  /* The send description: items with their documenting, plus the people, places and event they use. */
+  async function buildSend(g, sendItems, itemsById, id) {
+    var lists = id.lists || { names: [], places: [], events: [] }, my = await mine();
+    var send = { items: sendItems, newNames: [], newPlaces: [], known: { names: [], places: [], events: [] }, events: [] };
+    var usedN = {}, usedP = {};
+    sendItems.forEach(function (si) {
+      var it = itemsById[si.gid];
+      (it.people || []).forEach(function (p) { usedN[U(p)] = 1; });
+      if (it.placeGid) usedP[U(it.placeGid)] = 1;
+    });
+    var e = g.event, eventGid = null;
+    if (e && e.mode === 'existing' && e.existingGid) { eventGid = e.existingGid; send.known.events.push({ gid: e.existingGid, title: e.existingTitle }); }
+    if (e && e.mode === 'new' && e.newGid) {
+      eventGid = e.newGid;
+      if (e.placeGid) usedP[U(e.placeGid)] = 1;
+      send.events.push({ gid: e.newGid, title: e.title || g.name, date: e.date || null, placeGid: e.placeGid, story: e.story });
+    }
+    Object.keys(usedN).forEach(function (k) {
+      var n = findGid(lists.names, k); if (n) { send.known.names.push(n); return; }
+      n = findGid(my.names, k); if (n) send.newNames.push(n);
+    });
+    Object.keys(usedP).forEach(function (k) {
+      var p = findGid(lists.places, k); if (p) { send.known.places.push(p); return; }
+      p = findGid(my.places, k); if (p) send.newPlaces.push(p);
+    });
+    sendItems.forEach(function (si) {
+      var it = itemsById[si.gid];
+      si.title = it.title; si.story = it.story; si.placeGid = it.placeGid; si.categoryGid = it.categoryGid;
+      si.people = it.people || []; si.eventGid = eventGid || undefined;
+    });
+    return send;
   }
   function gatheringMenu(g) {
     var items = [{ text: 'Rename', run: async function () {
@@ -612,7 +899,8 @@
           sendItems.push({ gid: it.id, kind: it.kind, file: path, originalName: it.name, width: out.width || undefined, height: out.height || undefined,
             date: it.date || null, gps: it.gps || null, sha: it.sha });
         }
-        var bodyXml = IDAPhone.sendBody({ items: sendItems });
+        var byId = {}; items.forEach(function (x) { byId[x.id] = x; });
+        var bodyXml = IDAPhone.sendBody(await buildSend(g, sendItems, byId, id));
         var who = Object.assign({}, id, { home: id.home });
         var names = [], sizes = [], when = stamp();
         // Room for package.xml (the description is repeated in every package), the phone card and zip headers, so no package passes the size.
@@ -960,6 +1248,11 @@
       };
       id.listsVersion = id.lists.version;
       await kvSet('identity', id);
+      // People and places made on the phone that IDA now has come from the lists from now on.
+      var m = await mine(), inN = {}, inP = {};
+      id.lists.names.forEach(function (n) { inN[U(n.gid)] = 1; }); id.lists.places.forEach(function (p) { inP[U(p.gid)] = 1; });
+      m.names = m.names.filter(function (n) { return !inN[U(n.gid)]; }); m.places = m.places.filter(function (p) { return !inP[U(p.gid)]; });
+      await saveMine(m);
       toast('Lists opened: ' + plural(id.lists.names.length, 'name') + ', ' + plural(id.lists.places.length, 'place') + '.');
       route();
     } catch (e) { toast('That lists file could not be opened: ' + errText(e), null, null, 9000); }
@@ -978,6 +1271,7 @@
      ['Gather', 'New gathering opens your pictures. Pick as many pictures and videos as you like. Add more later with Add; ones already in the gathering are skipped. The ✕ removes an item from the gathering, never from Photos.'],
      ['Take picture with GPS', 'Opens the camera. Each picture you take gets today\'s date and, if you allow the app to use your location, where you are. Nothing is asked.'],
      ['Already sent', 'The app remembers every picture and video it has sent, even after a gathering is cleared. Picking one again asks whether to skip it or add it anyway.'],
+     ['Documenting', 'Tap a picture in a gathering to give it a title, date, place, people and a story (type it, or tap the keyboard microphone to speak it). Previous and Next move through the pictures. Tap Event to make the gathering an event from the lists, or a new one; IDA files every picture under it. People and places you add here go to IDA with the send.'],
      ['No date', 'A picture taken with Take Photo in the Add menu, and some pictures saved from messages or the web, have no date. The app asks if you just took them: Yes gives them today\'s date and, if you allow location, where you are. Items still marked No date get the import date in IDA and are marked Needs Date.'],
      ['Send', 'Send picks the IDA and the package size. Make packages locks them so only that IDA can open them. Share each package (email, Drive, Files...) or save it. On the computer put them all in IDA\'s Exchange\\Incoming folder and open them in IDA. IDA waits until it has every package of a send.'],
      ['Nothing is lost', 'Everything you pick is kept in this app on this phone until you clear it. On an iPhone, add the app to the Home Screen (Share, Add to Home Screen) so iOS keeps its storage.'],

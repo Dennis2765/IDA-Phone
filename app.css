@@ -86,3 +86,11 @@ textarea { min-height: 110px; font-family: Consolas, monospace; font-size: 13px;
 .cam[hidden] { display: none; }
 .tile .hevc { position: absolute; left: 6px; bottom: 6px; background: #b3261e; color: #fff; border-radius: 8px; padding: 2px 8px; font-size: 13px; font-weight: 700; }
 .tile .nodate { position: absolute; left: 6px; bottom: 6px; background: #8a5a00; color: #fff; border-radius: 8px; padding: 2px 8px; font-size: 13px; font-weight: 700; }
+.tile { cursor: pointer; }
+.tile .docd { position: absolute; right: 6px; bottom: 6px; background: var(--green); color: #fff; border-radius: 8px; padding: 0 8px; font-size: 15px; font-weight: 700; }
+.evcard b { font-size: 18px; }
+.docpic { display: block; width: 100%; max-height: 46vh; object-fit: contain; background: #111; border-radius: 14px; margin-bottom: 6px; }
+textarea.story { font-family: inherit; font-size: 18px; min-height: 130px; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.chip { display: inline-flex; align-items: center; gap: 4px; background: var(--soft); border: 2px solid #c9dbef; border-radius: 22px; padding: 4px 4px 4px 12px; font-size: 17px; }
+.chip button { border: 0; background: none; color: var(--muted); font-size: 18px; min-width: 36px; min-height: 36px; cursor: pointer; }
