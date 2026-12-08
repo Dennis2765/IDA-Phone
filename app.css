@@ -96,3 +96,6 @@ textarea.story { font-family: inherit; font-size: 18px; min-height: 130px; }
 .chip button { border: 0; background: none; color: var(--muted); font-size: 18px; min-width: 36px; min-height: 36px; cursor: pointer; }
 .chip .chipname { border: 0; background: none; font: inherit; font-size: 17px; color: var(--ink); padding: 4px 2px; min-width: 0; min-height: 36px; cursor: pointer; text-align: left; }
 .chip.belongs { background: var(--yellow); border-color: #ecd76a; }
+.rectime { font-size: 44px; font-weight: 800; text-align: center; margin: 6px 0; font-variant-numeric: tabular-nums; }
+.recrow { display: flex; align-items: center; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.recrow b { display: block; font-size: 17px; }

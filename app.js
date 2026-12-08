@@ -61,7 +61,11 @@
     change(d);
     await kvSet('doc:' + itemId, d);
   }
-  async function delItem(itemId) { await del('items', itemId); await del('kv', 'doc:' + itemId); }
+  async function delItem(itemId) {
+    var d = await kvGet('doc:' + itemId);
+    if (d && d.recordings) for (var i = 0; i < d.recordings.length; i++) await del('kv', 'rec:' + d.recordings[i].gid);
+    await del('items', itemId); await del('kv', 'doc:' + itemId);
+  }
   async function byGathering(name, gid) { return req((await store(name)).index('g').getAll(gid)); }
 
   async function identity() { return kvGet('identity'); }
@@ -531,7 +535,7 @@
     }
     return n;
   }
-  function documented(it) { return !!(it.title || it.story || it.placeGid || it.categoryGid || (it.people && it.people.length)); }
+  function documented(it) { return !!(it.title || it.story || it.placeGid || it.categoryGid || (it.people && it.people.length) || (it.recordings && it.recordings.length)); }
   function dateInputs(d, readOnly, onSave) {
     var mk = function (ph, val, w) { return h('input', { type: 'number', inputmode: 'numeric', placeholder: ph, value: val || '', style: 'width:' + w, disabled: readOnly }); };
     var y = mk('Year', d && d.year, '40%'), m = mk('Month', d && d.month, '28%'), dd = mk('Day', d && d.day, '28%');
@@ -635,7 +639,10 @@
     story.value = it.story || '';
     story.addEventListener('change', function () { save(function (x) { x.story = story.value.trim(); }); });
     v.appendChild(story);
-    if (!ro) v.appendChild(h('div', { class: 'muted small-text', text: 'To speak instead of typing, tap the microphone on the keyboard.' }));
+    if (!ro) v.appendChild(h('div', { class: 'muted small-text', text: 'To speak instead of typing, tap the microphone on the keyboard. To keep the voice itself, record it below.' }));
+    await recordingsBlock(v, id, it.recordings || [], ro, function (fn) {
+      return save(function (x) { x.recordings = x.recordings || []; fn(x.recordings); });
+    }, 'Record the story of this picture');
     cleanup = function () { if (story.value.trim() !== (it.story || '')) save(function (x) { x.story = story.value.trim(); }); };
 
     var prev = g.items[idx - 1], next = g.items[idx + 1];
@@ -686,6 +693,9 @@
       st.value = ev.story || '';
       st.addEventListener('change', function () { saveEv(function (x) { x.story = st.value.trim(); }); });
       v.appendChild(st);
+      await recordingsBlock(v, id, ev.recordings || [], ro, function (fn) {
+        return saveEv(function (x) { x.recordings = x.recordings || []; fn(x.recordings); });
+      }, 'Record the story of the event');
       cleanup = function () { if (st.value.trim() !== (ev.story || '')) saveEv(function (x) { x.story = st.value.trim(); }); };
     }
     setBottom([h('button', { class: 'btn primary', text: 'Done', onclick: function () { go('#/g/' + gid); } })]);
@@ -729,6 +739,155 @@
       si.eventGid = eventGid || undefined;
     });
     return send;
+  }
+  /* ---------- 2c. Voice recordings (Dec 7 2026) ----------
+     Someone tells the story aloud. The phone records it, turns it into a WAV file
+     (mono, 22,050 per second: about 2.6 MB a minute, which IDA plays) and keeps it
+     in kv 'rec:<recording id>', written once. Which recordings belong to a picture
+     (and who is speaking) is kept in the picture's doc; an event's in g.event. */
+  var REC_RATE = 22050, REC_MAX_SECONDS = 600;
+  function wavFromSamples(samples, rate) {
+    var buf = new ArrayBuffer(44 + samples.length * 2), dv = new DataView(buf), o = 0;
+    var str = function (s) { for (var i = 0; i < s.length; i++) dv.setUint8(o++, s.charCodeAt(i)); };
+    var u32 = function (v) { dv.setUint32(o, v, true); o += 4; }, u16 = function (v) { dv.setUint16(o, v, true); o += 2; };
+    str('RIFF'); u32(36 + samples.length * 2); str('WAVE'); str('fmt '); u32(16); u16(1); u16(1); u32(rate); u32(rate * 2); u16(2); u16(16);
+    str('data'); u32(samples.length * 2);
+    for (var i = 0; i < samples.length; i++) { var x = Math.max(-1, Math.min(1, samples[i])); dv.setInt16(o, x < 0 ? x * 0x8000 : x * 0x7fff, true); o += 2; }
+    return new Blob([buf], { type: 'audio/wav' });
+  }
+  /* Recorded sound (whatever the phone recorded in) -> mono WAV at REC_RATE. */
+  async function toWav(recorded) {
+    var AC = window.AudioContext || window.webkitAudioContext;
+    var ctx = new AC();
+    try {
+      var decoded = await new Promise(function (res, rej) { ctx.decodeAudioData(recorded, res, rej); });
+      var frames = Math.max(1, Math.ceil(decoded.duration * REC_RATE));
+      var off = new (window.OfflineAudioContext || window.webkitOfflineAudioContext)(1, frames, REC_RATE);
+      var src = off.createBufferSource(); src.buffer = decoded; src.connect(off.destination); src.start(0);
+      var rendered = await off.startRendering();
+      return { blob: wavFromSamples(rendered.getChannelData(0), REC_RATE), duration: decoded.duration };
+    } finally { try { ctx.close(); } catch (e) { /* ignore */ } }
+  }
+  /* The recorder sheet. Returns {gid, duration} once saved, or null. */
+  function recordSheet(title) {
+    return modal(function (s, done) {
+      s.appendChild(h('h2', { text: title || 'Record the story' }));
+      var status = h('div', { class: 'rectime', text: '0:00' });
+      var hint = h('p', { class: 'muted small-text', text: 'Tap Start and tell the story. Tap Stop when finished. Up to 10 minutes.' });
+      var btn = h('button', { class: 'btn primary huge', text: '● Start' });
+      var cancel = h('button', { class: 'btn', text: 'Cancel' });
+      s.appendChild(status); s.appendChild(hint); s.appendChild(h('div', { class: 'btns' }, [cancel, btn]));
+      var stream = null, rec = null, chunks = [], started = 0, timer = null, finished = false;
+      var stopAll = function () {
+        if (timer) clearInterval(timer);
+        if (stream) stream.getTracks().forEach(function (t) { t.stop(); });
+      };
+      cancel.onclick = function () { finished = true; try { if (rec && rec.state !== 'inactive') rec.stop(); } catch (e) { /* ignore */ } stopAll(); done(null); };
+      btn.onclick = async function () {
+        if (!rec) {
+          if (!window.MediaRecorder || !navigator.mediaDevices) { toast('This phone cannot record here. Update iOS, or type the story instead.', null, null, 8000); return; }
+          try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+          catch (e) { toast('The microphone is not allowed. Settings > Safari (or Chrome) > Microphone: Allow.', null, null, 9000); return; }
+          rec = new MediaRecorder(stream);
+          rec.ondataavailable = function (e) { if (e.data && e.data.size) chunks.push(e.data); };
+          rec.onstop = async function () {
+            stopAll();
+            if (finished) return;
+            btn.disabled = true; cancel.disabled = true; hint.textContent = 'Saving...';
+            try {
+              var raw = await new Blob(chunks, { type: rec.mimeType || 'audio/mp4' }).arrayBuffer();
+              var w = await toWav(raw);
+              var gid = IDAPhone.newGuid();
+              await kvSet('rec:' + gid, w.blob);
+              done({ gid: gid, duration: w.duration, created: new Date().toISOString(), speakers: [] });
+            } catch (e) { toast('The recording could not be saved: ' + errText(e), null, null, 9000); done(null); }
+          };
+          rec.start(1000); started = Date.now();
+          btn.textContent = '■ Stop'; btn.classList.add('danger');
+          hint.textContent = 'Recording. Tap Stop when finished.';
+          timer = setInterval(function () {
+            // Sheet closed by tapping outside it: stop and turn the microphone off.
+            if (!document.body.contains(btn)) { finished = true; try { rec.stop(); } catch (e) { /* ignore */ } stopAll(); return; }
+            var secs = (Date.now() - started) / 1000; status.textContent = dur(secs);
+            if (secs >= REC_MAX_SECONDS) { try { rec.stop(); } catch (e) { /* ignore */ } }
+          }, 250);
+        } else if (rec.state !== 'inactive') {
+          rec.stop();
+        }
+      };
+    });
+  }
+  /* The list of recordings on a picture or event page, with Play, who is speaking and remove. */
+  async function recordingsBlock(v, id, list, ro, saveList, title) {
+    v.appendChild(h('div', { class: 'label', text: 'Recordings' }));
+    var names = await allNames(id);
+    if (!list.length) v.appendChild(h('div', { class: 'muted small-text', text: 'None yet.' }));
+    for (var i = 0; i < list.length; i++) {
+      (function (r, n) {
+        var who = (r.speakers || []).map(function (sg) { var p = findGid(names, sg); return p ? personName(p) : '?'; }).join(', ');
+        var row = h('div', { class: 'recrow' }, [
+          h('button', { class: 'small', text: '▶ Play', onclick: async function () {
+            var b = await kvGet('rec:' + r.gid);
+            if (!b) { toast('This recording is missing.'); return; }
+            var a = new Audio(blobUrl(b)); a.play().catch(function () { toast('It could not be played here.'); });
+          } }),
+          h('div', { class: 'grow' }, [h('b', { text: 'Recording ' + (n + 1) + ' · ' + dur(r.duration) }),
+            h('div', { class: 'muted small-text', text: who ? 'Speaking: ' + who : 'Who is speaking? Tap Speakers.' })]),
+          ro ? null : h('button', { class: 'small', text: 'Speakers', onclick: async function () {
+            var p = await choosePerson(id);
+            if (!p) return;
+            await saveList(function (L) { L.forEach(function (x) { if (x.gid === r.gid) { x.speakers = x.speakers || []; if (!x.speakers.some(function (q) { return U(q) === U(p.gid); })) x.speakers.push(p.gid); } }); });
+            stay();
+          } }),
+          ro ? null : h('button', { class: 'small', text: '✕', 'aria-label': 'Remove recording', onclick: async function () {
+            if (!(await ask('Remove this recording?', 'It is deleted from the phone.', 'Remove', true))) return;
+            await saveList(function (L) { for (var k = L.length - 1; k >= 0; k--) if (L[k].gid === r.gid) L.splice(k, 1); });
+            await del('kv', 'rec:' + r.gid);
+            stay();
+          } })]);
+        v.appendChild(row);
+        if (!ro && (r.speakers || []).length) v.appendChild(h('div', { class: 'muted small-text', style: 'margin:-4px 0 8px' },
+          [h('button', { class: 'link', style: 'font-size:15px;min-height:30px;padding:0', text: 'Clear speakers', onclick: async function () {
+            await saveList(function (L) { L.forEach(function (x) { if (x.gid === r.gid) x.speakers = []; }); }); stay(); } })]));
+      })(list[i], i);
+    }
+    if (!ro) v.appendChild(h('button', { class: 'small', style: 'margin-top:8px', text: '🎙 Record the story', onclick: async function () {
+      var r = await recordSheet(title);
+      if (r) { await saveList(function (L) { L.push(r); }); stay(); }
+    } }));
+  }
+  /* Recording files for a send, and the recordings lines for items and events. */
+  async function attachRecordings(send, itemsById, g, files) {
+    var add = async function (r) {
+      var b = await kvGet('rec:' + r.gid);
+      if (!b) return null;
+      var path = 'recordings/' + r.gid + '.wav';
+      files.push({ path: path, size: b.size, blob: b,
+        read: function (a, z) { return b.slice(a, z).arrayBuffer().then(function (x) { return new Uint8Array(x); }); } });
+      return { gid: r.gid, file: path, speakers: r.speakers || [] };
+    };
+    for (var i = 0; i < send.items.length; i++) {
+      var si = send.items[i], it = itemsById[si.gid], out = [];
+      for (var k = 0; k < (it.recordings || []).length; k++) { var x = await add(it.recordings[k]); if (x) out.push(x); }
+      if (out.length) si.recordings = out;
+    }
+    var e = g.event;
+    if (e && e.mode === 'new' && send.events.length) {
+      var evOut = [];
+      for (var j = 0; j < (e.recordings || []).length; j++) { var y = await add(e.recordings[j]); if (y) evOut.push(y); }
+      if (evOut.length) send.events[0].recordings = evOut;
+    }
+    // Speakers are people too: IDA needs their details like any other person.
+    var lists = (await identity()).lists || { names: [] }, my = await mine(), have = {};
+    send.known.names.concat(send.newNames).forEach(function (n) { have[U(n.gid)] = 1; });
+    var speakerGids = [];
+    send.items.forEach(function (si) { (si.recordings || []).forEach(function (r) { speakerGids = speakerGids.concat(r.speakers); }); });
+    send.events.forEach(function (ev) { (ev.recordings || []).forEach(function (r) { speakerGids = speakerGids.concat(r.speakers); }); });
+    speakerGids.forEach(function (sg) {
+      if (have[U(sg)]) return; have[U(sg)] = 1;
+      var n = findGid(lists.names, sg); if (n) { send.known.names.push(n); return; }
+      n = findGid(my.names, sg); if (n) send.newNames.push(n);
+    });
   }
   function gatheringMenu(g) {
     var items = [{ text: 'Rename', run: async function () {
@@ -945,7 +1104,9 @@
             date: it.date || null, gps: it.gps || null, sha: it.sha });
         }
         var byId = {}; items.forEach(function (x) { byId[x.id] = x; });
-        var bodyXml = IDAPhone.sendBody(await buildSend(g, sendItems, byId, id));
+        var sendDesc = await buildSend(g, sendItems, byId, id);
+        await attachRecordings(sendDesc, byId, g, files);
+        var bodyXml = IDAPhone.sendBody(sendDesc);
         var who = Object.assign({}, id, { home: id.home });
         var names = [], sizes = [], when = stamp();
         // Room for package.xml (the description is repeated in every package), the phone card and zip headers, so no package passes the size.
@@ -1317,6 +1478,7 @@
      ['Take picture with GPS', 'Opens the camera. Each picture you take gets today\'s date and, if you allow the app to use your location, where you are. Nothing is asked.'],
      ['Already sent', 'The app remembers every picture and video it has sent, even after a gathering is cleared. Picking one again asks whether to skip it or add it anyway.'],
      ['Documenting', 'Tap a picture in a gathering to give it a title, date, place, people and a story (type it, or tap the keyboard microphone to speak it). Previous and Next move through the pictures. Tap Event to make the gathering an event, from the lists or a new one: every picture and video in the gathering is then filed under that event in IDA. A new event\'s date and place fill in any picture left blank; pictures with their own date or place keep them. People and places you add here go to IDA with the send.'],
+     ['Recordings', 'On a picture\'s page (or a new event\'s page) tap Record the story, then Start, tell it, and Stop. The recording goes to IDA with the picture. Tap Speakers to say who is talking; ▶ plays it back. The first time, allow the microphone.'],
      ['No date', 'A picture taken with Take Photo in the Add menu, and some pictures saved from messages or the web, have no date. The app asks if you just took them: Yes gives them today\'s date and, if you allow location, where you are. Items still marked No date get the import date in IDA and are marked Needs Date.'],
      ['Send', 'Send picks the IDA and the package size. Make packages locks them so only that IDA can open them. Share each package (email, Drive, Files...) or save it. On the computer put them all in IDA\'s Exchange\\Incoming folder and open them in IDA. IDA waits until it has every package of a send.'],
      ['Nothing is lost', 'Everything you pick is kept in this app on this phone until you clear it. On an iPhone, add the app to the Home Screen (Share, Add to Home Screen) so iOS keeps its storage.'],
