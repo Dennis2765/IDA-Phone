@@ -20,13 +20,17 @@
   function db() {
     if (dbp) return dbp;
     dbp = new Promise(function (resolve, reject) {
-      var r = indexedDB.open('ida-phone', 1);
-      r.onupgradeneeded = function () {
+      var r = indexedDB.open('ida-phone', 2);
+      r.onupgradeneeded = function (e) {
         var d = r.result;
-        d.createObjectStore('kv');
-        d.createObjectStore('gatherings', { keyPath: 'id' });
-        var it = d.createObjectStore('items', { keyPath: 'id' }); it.createIndex('g', 'gatheringId');
-        var pk = d.createObjectStore('packages', { keyPath: 'id' }); pk.createIndex('g', 'gatheringId');
+        if (e.oldVersion < 1) {
+          d.createObjectStore('kv');
+          d.createObjectStore('gatherings', { keyPath: 'id' });
+          var it = d.createObjectStore('items', { keyPath: 'id' }); it.createIndex('g', 'gatheringId');
+          var pk = d.createObjectStore('packages', { keyPath: 'id' }); pk.createIndex('g', 'gatheringId');
+        }
+        /* v2: fingerprints of every picture or video already sent. Kept when gatherings are cleared. */
+        if (e.oldVersion < 2) d.createObjectStore('sent', { keyPath: 'sha' });
       };
       r.onsuccess = function () { resolve(r.result); };
       r.onerror = function () { reject(r.error || new Error('This browser will not let the app store anything.')); };
@@ -259,7 +263,7 @@
       if (!g) return;
     }
     var prog = showProgress('Adding ' + plural(files.length, 'item') + '...');
-    var added = 0, dup = 0, bad = [], hevc = 0, undated = [];
+    var added = 0, dup = 0, bad = [], hevc = 0, undated = [], already = [];
     for (var i = 0; i < files.length; i++) {
       var f = files[i];
       prog.set(i / files.length, 'Adding ' + (i + 1) + ' of ' + files.length + '...');
@@ -269,6 +273,7 @@
         var sha = await IDAMedia.sha256OfBlob(f);
         g = await get('gatherings', g.id);
         if (g.shas.indexOf(sha) >= 0) { dup++; continue; }
+        if (!opts.force) { var was = await get('sent', sha); if (was) { already.push({ file: f, sent: was }); continue; } }
         var it = { id: IDAPhone.newGuid(), gatheringId: g.id, kind: cls.kind, ext: cls.ext, name: f.name || ('item.' + cls.ext), type: f.type,
           size: f.size, sha: sha, added: new Date().toISOString() };
         if (cls.kind === 'picture') {
@@ -294,6 +299,7 @@
       } catch (e) { bad.push(f.name + ': ' + errText(e)); }
     }
     prog.close();
+    var addAnyway = already.length ? await askAlreadySent(already) : false;
     if (undated.length && (opts.taken || await askJustTaken(undated.length))) {
       var now = new Date(), here = await hereNow();
       for (var k = 0; k < undated.length; k++) {
@@ -320,6 +326,21 @@
       });
     }, bad.length ? 9000 : 4500);
     route();
+    if (addAnyway) {
+      var still = await get('gatherings', g.id);
+      addFiles(still ? g.id : 'NEW', already.map(function (a) { return a.file; }), { force: true, taken: opts.taken });
+    }
+  }
+  /* Pictures already sent to IDA (from the permanent sent list). True = add them anyway. */
+  function askAlreadySent(list) {
+    var n = list.length, w = list[0].sent;
+    return modal(function (s, done) {
+      s.appendChild(h('h2', { text: (n === 1 ? '1 item was' : n + ' items were') + ' already sent' }));
+      s.appendChild(h('p', { class: 'muted', text: (n === 1 ? 'It went' : 'The first went') + ' to ' + (w.idaName || 'IDA') + ' on ' + niceDate(w.when) +
+        '. Sending ' + (n === 1 ? 'it' : 'them') + ' again would make a second copy in IDA (IDA would mark it for duplicate review).' }));
+      s.appendChild(h('div', { class: 'btns' }, [h('button', { class: 'btn', text: 'Add anyway', onclick: function () { done(true); } }),
+        h('button', { class: 'btn primary', text: 'Skip ' + (n === 1 ? 'it' : 'them'), onclick: function () { done(false); } })]));
+    });
   }
   var HEVC_HELP = 'IDA on Windows cannot play these (HEVC, the iPhone\'s "High Efficiency" format), and opening one can close IDA. ' +
     'For new videos, set the iPhone to Settings > Camera > Formats > Most Compatible. Remove this video from the gathering, or send it and keep it out of IDA\'s Documentation until IDA can play it.';
@@ -555,6 +576,7 @@
         var d = id.idas.filter(function (x) { return x.appSourceId === g.made.idaId; })[0];
         g.sent = { when: new Date().toISOString(), idaId: g.made.idaId, idaName: d ? d.name : 'IDA', count: g.made.count, presetName: presetOf(s, g.made.presetId).name };
         await put('gatherings', g);
+        for (var k = 0; k < g.shas.length; k++) await put('sent', { sha: g.shas[k], when: g.sent.when, idaId: g.sent.idaId, idaName: g.sent.idaName });
       }
       if (goHome) go('#/');
     }
@@ -588,7 +610,7 @@
           files.push({ path: path, size: out.blob.size, blob: out.blob,
             read: (function (b) { return function (a, z) { return b.slice(a, z).arrayBuffer().then(function (x) { return new Uint8Array(x); }); }; })(out.blob) });
           sendItems.push({ gid: it.id, kind: it.kind, file: path, originalName: it.name, width: out.width || undefined, height: out.height || undefined,
-            date: it.date || null, gps: it.gps || null });
+            date: it.date || null, gps: it.gps || null, sha: it.sha });
         }
         var bodyXml = IDAPhone.sendBody({ items: sendItems });
         var who = Object.assign({}, id, { home: id.home });
@@ -955,6 +977,7 @@
     [['Pair once', 'In IDA open Paired Phones and choose Pair a Phone. On this phone, Settings, Pair with an IDA, and point the camera at the QR code. Send the small pairing package it makes to the computer and open it in IDA.'],
      ['Gather', 'New gathering opens your pictures. Pick as many pictures and videos as you like. Add more later with Add; ones already in the gathering are skipped. The ✕ removes an item from the gathering, never from Photos.'],
      ['Take picture with GPS', 'Opens the camera. Each picture you take gets today\'s date and, if you allow the app to use your location, where you are. Nothing is asked.'],
+     ['Already sent', 'The app remembers every picture and video it has sent, even after a gathering is cleared. Picking one again asks whether to skip it or add it anyway.'],
      ['No date', 'A picture taken with Take Photo in the Add menu, and some pictures saved from messages or the web, have no date. The app asks if you just took them: Yes gives them today\'s date and, if you allow location, where you are. Items still marked No date get the import date in IDA and are marked Needs Date.'],
      ['Send', 'Send picks the IDA and the package size. Make packages locks them so only that IDA can open them. Share each package (email, Drive, Files...) or save it. On the computer put them all in IDA\'s Exchange\\Incoming folder and open them in IDA. IDA waits until it has every package of a send.'],
      ['Nothing is lost', 'Everything you pick is kept in this app on this phone until you clear it. On an iPhone, add the app to the Home Screen (Share, Add to Home Screen) so iOS keeps its storage.'],
@@ -967,6 +990,16 @@
 
   /* ================= start ================= */
   async function housekeeping() {
+    /* Once: gatherings sent before the sent list existed go into it. */
+    if (!(await kvGet('sentListFilled'))) {
+      var old = await getAll('gatherings');
+      for (var i = 0; i < old.length; i++) {
+        var og = old[i];
+        if (!og.sent) continue;
+        for (var j = 0; j < (og.shas || []).length; j++) await put('sent', { sha: og.shas[j], when: og.sent.when, idaId: og.sent.idaId, idaName: og.sent.idaName });
+      }
+      await kvSet('sentListFilled', true);
+    }
     var s = await settings(), gs = await getAll('gatherings'), now = Date.now();
     for (var i = 0; i < gs.length; i++) {
       var g = gs[i];

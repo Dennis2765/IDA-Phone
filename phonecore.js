@@ -238,7 +238,8 @@ var IDAPhone = (function () {
                date {year, month, day}, placeGid, gps {lat, lon}, categoryGid, eventGid,
                people [gid, or {gid, belongs, frame {left, top, width, height} as fractions 0-1}],
                recordings [{gid, file 'recordings/...wav', speakers [gid] (or the older single speaker)}]}] }
-     Names carry sex "M", "F" or "U" (required on new names). Dec 7: sex, width/height, belongs, Frame, Speaker added. */
+     Names carry sex "M", "F" or "U" (required on new names). Dec 7: sex, width/height, belongs, Frame, Speaker added; sha = SHA-256 of the original
+     file on the phone (same however the picture is resized), so IDA can spot a picture sent twice. */
   function sendBody(send) {
     var a = function (n, v) { return v === undefined || v === null || v === '' ? '' : ' ' + n + '="' + xmlEsc(v) + '"'; };
     var nameLine = function (n) { return '<Name' + a('gid', n.gid) + a('first', n.first) + a('middle', n.middle) + a('last', n.last) +
@@ -272,7 +273,7 @@ var IDAPhone = (function () {
     });
     (send.items || []).forEach(function (it) {
       out.push(['  <Item' + a('gid', it.gid) + a('kind', it.kind || 'picture') + a('file', it.file) + a('originalName', it.originalName) +
-        a('width', it.width) + a('height', it.height) + '>',
+        a('width', it.width) + a('height', it.height) + a('sha', it.sha) + '>',
         it.title && '    <Title>' + xmlEsc(it.title) + '</Title>', it.story && '    <Story>' + xmlEsc(it.story) + '</Story>',
         dateLine(it.date) && '    ' + dateLine(it.date), it.placeGid && '    <Place' + a('gid', it.placeGid) + '/>',
         it.gps && '    <GPS' + a('lat', it.gps.lat) + a('lon', it.gps.lon) + '/>',
