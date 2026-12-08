@@ -45,6 +45,23 @@
   async function get(name, key) { return req((await store(name)).get(key)); }
   async function put(name, v) { return req((await store(name, 'readwrite')).put(v)); }
   async function del(name, key) { return req((await store(name, 'readwrite')).delete(key)); }
+  /* An item's record (with its picture) is written once, when it is added, and never again:
+     iPhone (WebKit) can lose a picture in a record that is read back and stored again.
+     Everything added later (title, date, place, people, story...) is kept beside it in
+     kv 'doc:<item id>' and laid over the item when it is read with getItem. */
+  async function getItem(itemId) {
+    var it = await get('items', itemId);
+    if (!it) return it;
+    var d = await kvGet('doc:' + itemId);
+    if (d) Object.keys(d).forEach(function (k) { it[k] = d[k]; });
+    return it;
+  }
+  async function saveDoc(itemId, change) {
+    var d = (await kvGet('doc:' + itemId)) || {};
+    change(d);
+    await kvSet('doc:' + itemId, d);
+  }
+  async function delItem(itemId) { await del('items', itemId); await del('kv', 'doc:' + itemId); }
   async function byGathering(name, gid) { return req((await store(name)).index('g').getAll(gid)); }
 
   async function identity() { return kvGet('identity'); }
@@ -290,7 +307,9 @@
           var vi = await IDAMedia.videoInfo(f);
           it.duration = vi.duration; it.width = vi.width; it.height = vi.height; it.thumb = vi.thumb;
         }
-        it.blob = new Blob([f], { type: f.type || (cls.kind === 'video' ? 'video/mp4' : 'image/jpeg') });
+        // Copy the bytes in: a Blob that only points at the picked file can stop working once
+        // the iPhone clears its temporary copy (after the app or phone restarts). Very large videos stay as they are.
+        it.blob = new Blob([f.size <= 200 * MB ? await f.arrayBuffer() : f], { type: f.type || (cls.kind === 'video' ? 'video/mp4' : 'image/jpeg') });
         await put('items', it);
         if (!it.date) undated.push(it.id);
         g = await get('gatherings', g.id);
@@ -305,12 +324,13 @@
     if (undated.length && (opts.taken || await askJustTaken(undated.length))) {
       var now = new Date(), here = await hereNow();
       for (var k = 0; k < undated.length; k++) {
-        var u = await get('items', undated[k]);
+        var u = await getItem(undated[k]);
         if (!u) continue;
-        u.date = { year: now.getFullYear(), month: now.getMonth() + 1, day: now.getDate() };
-        if (!u.gps && here) u.gps = here;
-        u.justTaken = true;
-        await put('items', u);
+        await saveDoc(u.id, function (x) {
+          x.date = { year: now.getFullYear(), month: now.getMonth() + 1, day: now.getDate() };
+          if (!u.gps && here) x.gps = here;
+          x.justTaken = true;
+        });
       }
       if (!here) toast((opts.taken ? 'Picture added with today\'s date. ' : 'Today\'s date added. ') + 'No location: location is not allowed for this app, or the phone could not find it.', null, null, 7000);
     }
@@ -379,7 +399,7 @@
       h('div', { class: 'grow' }, [h('b', { text: '📅 Event' }), h('span', { class: 'muted small-text', text: eventLine(g) })]), h('span', { class: 'chev', text: '›' })]));
     var grid = h('div', { class: 'grid' });
     for (var i = 0; i < g.items.length; i++) {
-      var it = await get('items', g.items[i]);
+      var it = await getItem(g.items[i]);
       if (!it) continue;
       grid.appendChild(h('div', { class: 'tile', onclick: (function (itemId) { return function (e) {
         if (e.target.closest && e.target.closest('.x')) return; go('#/doc/' + g.id + '/' + itemId); }; })(it.id) }, [
@@ -396,7 +416,7 @@
     v.appendChild(grid);
     v.appendChild(h('p', { class: 'muted small-text', style: 'margin-top:16px', text: 'Tap a picture to document it: title, date, place, people and story. ✎ marks the ones documented. The ✕ removes an item from this gathering only, never from Photos.' }));
     var noDate = 0;
-    for (var j = 0; j < g.items.length; j++) { var nd = await get('items', g.items[j]); if (nd && !nd.date) noDate++; }
+    for (var j = 0; j < g.items.length; j++) { var nd = await getItem(g.items[j]); if (nd && !nd.date) noDate++; }
     if (noDate) v.appendChild(h('p', { class: 'muted small-text', text: plural(noDate, 'item') + ' marked No date carry no date of their own. ' +
       'IDA will give them the import date and mark them Needs Date, so you can put in the real date there.' }));
     if (g.sent) setBottom([h('button', { class: 'btn', text: 'Clear gathering', onclick: function () { clearGathering(g); } }),
@@ -530,19 +550,25 @@
 
   /* One picture or video. */
   async function screenDoc(gid, itemId) {
-    var g = await get('gatherings', gid), it = await get('items', itemId), id = await identity();
+    var g = await get('gatherings', gid), it = await getItem(itemId), id = await identity();
     if (!g || !it) { go('#/g/' + gid); return; }
     var idx = g.items.indexOf(itemId), ro = !!g.sent, v = $('view');
     setTop(back('#/g/' + gid, 'Done'), (it.kind === 'video' ? 'Video ' : 'Picture ') + (idx + 1) + ' of ' + g.items.length, null);
     var save = async function (change) {
-      it = await get('items', itemId); change(it); await put('items', it);
+      await saveDoc(itemId, change); it = await getItem(itemId);
       var gg = await get('gatherings', gid);
       if (gg.made) await dropPackages(gg);
       gg.updated = new Date().toISOString(); await put('gatherings', gg);
     };
+    // The thumbnail shows at once; the full picture replaces it when it has loaded.
     var pic = h('img', { class: 'docpic', alt: '' });
-    pic.src = it.kind === 'picture' ? blobUrl(it.blob) : (it.thumb ? blobUrl(it.thumb) : '');
-    if (it.kind === 'picture' && it.thumb) pic.addEventListener('error', function () { pic.src = blobUrl(it.thumb); }, { once: true });
+    if (it.thumb) pic.src = blobUrl(it.thumb);
+    if (it.kind === 'picture' && it.blob) {
+      var full = new Image();
+      full.onload = function () { pic.src = full.src; };
+      full.onerror = function () { if (!it.thumb) v.insertBefore(h('div', { class: 'card warn small-text', text: 'This picture can no longer be read on the phone. Remove it with ✕ and add it again from Photos.' }), pic.nextSibling); };
+      full.src = blobUrl(it.blob);
+    }
     v.appendChild(pic);
     if (ro) v.appendChild(h('div', { class: 'card good small-text', text: 'This gathering was sent, so its documenting can no longer be changed here.' }));
 
@@ -718,7 +744,7 @@
   }
   async function deleteGathering(gid) {
     var its = await byGathering('items', gid);
-    for (var i = 0; i < its.length; i++) await del('items', its[i].id);
+    for (var i = 0; i < its.length; i++) await delItem(its[i].id);
     var g = await get('gatherings', gid);
     if (g) await dropPackages(g);
     await del('gatherings', gid);
@@ -736,7 +762,7 @@
     g.items.splice(at, 1); g.kinds.splice(at, 1); g.shas.splice(at, 1); g.updated = new Date().toISOString();
     await dropPackages(g);
     await put('gatherings', g);
-    var timer = setTimeout(function () { delete pendingRemovals[itemId]; del('items', itemId); }, 7000);
+    var timer = setTimeout(function () { delete pendingRemovals[itemId]; delItem(itemId); }, 7000);
     pendingRemovals[itemId] = timer;
     route();
     toast((removed.kind === 'video' ? 'Video' : 'Picture') + ' removed', 'Undo', async function () {
@@ -772,7 +798,7 @@
       return;
     }
     var items = [];
-    for (var i = 0; i < g.items.length; i++) { var it = await get('items', g.items[i]); if (it) items.push(it); }
+    for (var i = 0; i < g.items.length; i++) { var it = await getItem(g.items[i]); if (it) items.push(it); }
     var made = g.made;   // {idaId, presetId, count, names, sizes, shared[]}
     var state = { idaId: made ? made.idaId : (g.lastIdaId || id.home.appSourceId), presetId: made ? made.presetId : (g.lastPresetId || s.defaultPreset) };
 
@@ -1318,7 +1344,7 @@
     var keep = {};
     (await getAll('gatherings')).forEach(function (g) { g.items.forEach(function (x) { keep[x] = 1; }); });
     var its = await req((await store('items')).getAllKeys());
-    for (i = 0; i < its.length; i++) if (!keep[its[i]] && !pendingRemovals[its[i]]) await del('items', its[i]);
+    for (i = 0; i < its.length; i++) if (!keep[its[i]] && !pendingRemovals[its[i]]) await delItem(its[i]);
   }
 
   window.addEventListener('hashchange', route);
