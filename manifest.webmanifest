@@ -1,6 +1,6 @@
 {
-  "name": "IDA Phone",
-  "short_name": "IDA Phone",
+  "name": "IDA Companion - phone app for IDA",
+  "short_name": "IDA Companion",
   "description": "Gather pictures and videos on your phone and send them to IDA.",
   "start_url": "./",
   "scope": "./",

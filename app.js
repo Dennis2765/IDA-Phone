@@ -2,7 +2,7 @@
    Dec 7 2026. Everything stays on this device (IndexedDB) until it is shared as an encrypted package. */
 (function () {
   'use strict';
-  var APP_VERSION = '1.0.4 (stage 1, Dec 7 2026)';
+  var APP_VERSION = '1.0.21 (Dec 8 2026)';
   var MB = 1024 * 1024;
   /* On a phone the main button is Share (email, Drive, Files...); on a computer it is Save, which asks for a folder. */
   var IS_PHONE = /Android|iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
@@ -153,11 +153,15 @@
 
   /* ================= screens ================= */
   var cleanup = null;
+  var HOME_TITLE = 'IDA Companion';
   function setTop(left, title, right, onTitle) {
     var t = $('top'); t.innerHTML = '';
-    t.appendChild(h('div', { class: 'l' }, left)); t.appendChild(h('h1', { text: title, class: onTitle ? 'tap' : null, onclick: onTitle }));
+    t.appendChild(h('div', { class: 'l' }, left));
+    // The home screen shows the app's full name on two lines.
+    if (title === HOME_TITLE) t.appendChild(h('h1', { class: 'two' }, [HOME_TITLE, h('small', { text: 'Phone app for IDA' })]));
+    else t.appendChild(h('h1', { text: title, class: onTitle ? 'tap' : null, onclick: onTitle }));
     t.appendChild(h('div', { class: 'r' }, right));
-    document.title = title === 'IDA Phone' ? 'IDA Phone' : title + ' - IDA Phone';
+    document.title = title === HOME_TITLE ? HOME_TITLE : title + ' - ' + HOME_TITLE;
   }
   function setBottom(kids) { var b = $('bottom'); b.innerHTML = ''; (kids || []).forEach(function (k) { if (k) b.appendChild(k); }); }
   function back(to, text) { return h('button', { class: 'link', text: '◀ ' + (text || 'Back'), onclick: function () { go(to); } }); }
@@ -190,7 +194,7 @@
   /* ---------- 1. Home ---------- */
   async function screenHome() {
     var id = await identity(), gs = await getAll('gatherings');
-    setTop(null, 'IDA Phone', h('button', { class: 'link', text: 'Help', onclick: function () { go('#/help'); } }));
+    setTop(null, HOME_TITLE, h('button', { class: 'link', text: 'Help', onclick: function () { go('#/help'); } }));
     var v = $('view');
     if (!id || !id.home) {
       v.appendChild(h('div', { class: 'card soft' }, [h('h3', { text: 'Not paired yet' }),
@@ -1599,7 +1603,7 @@
     } else st.textContent = 'Not shown on this browser.';
 
     v.appendChild(h('div', { class: 'label', text: 'About' }));
-    v.appendChild(h('div', { class: 'muted small-text', text: 'IDA Phone ' + APP_VERSION }));
+    v.appendChild(h('div', { class: 'muted small-text', text: 'IDA Companion (phone app for IDA) ' + APP_VERSION }));
     if (id) v.appendChild(h('p', {}, h('button', { class: 'small', style: 'border-color:var(--red);color:var(--red)', text: 'Forget this phone', onclick: forgetPhone })));
     setBottom([h('button', { class: 'btn', text: 'Help', onclick: function () { go('#/help'); } })]);
   }
