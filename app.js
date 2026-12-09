@@ -1197,6 +1197,10 @@
         return;
       }
       pkBox.appendChild(h('div', { class: 'label', text: 'Packages' }));
+      var cloudFolder = s.cloudFolder === undefined ? 'My Drive › IDA Exchange › Incoming' : s.cloudFolder;
+      if (cloudFolder) pkBox.appendChild(h('div', { class: 'card soft small-text' }, [
+        h('b', { text: 'Sending by the cloud? ' }), 'Tap Share, choose ', h('b', { text: 'Save to Files' }), ', then ', h('b', { text: 'Drive' }),
+        ' and the folder ', h('b', { text: cloudFolder }), ', and tap Save. (Sharing to the Drive icon puts it at the top of My Drive instead, unless you change its Folder line.)']));
       var shareOk = IS_PHONE && !!(navigator.share && navigator.canShare);
       var allFiles = made.names.map(function (n, i) { return shareFiles[gid + ':' + (i + 1)]; }).filter(Boolean);
       if (shareOk && made.count > 1 && allFiles.length === made.count && (function () { try { return navigator.canShare({ files: allFiles }); } catch (e) { return false; } })()) {
@@ -1566,6 +1570,14 @@
     });
     v.appendChild(h('p', { class: 'muted small-text', text: 'The round button marks the default. Videos are always sent as they are.' }));
     v.appendChild(h('button', { class: 'small', text: '+ Add a size', onclick: function () { editPreset(s, null); } }));
+
+    // where cloud packages go (a reminder: the iPhone lets you choose the folder, the app cannot)
+    v.appendChild(h('div', { class: 'label', text: 'Cloud folder for packages' }));
+    var cf = h('input', { type: 'text', value: s.cloudFolder === undefined ? 'My Drive › IDA Exchange › Incoming' : s.cloudFolder,
+      placeholder: 'For example: My Drive › IDA Exchange › Incoming' });
+    cf.addEventListener('change', async function () { s.cloudFolder = cf.value.trim(); await kvSet('settings', s); });
+    v.appendChild(cf);
+    v.appendChild(h('p', { class: 'muted small-text', text: 'The folder IDA watches in Google Drive (its Exchange Incoming folder). The Send screen shows it as a reminder; the iPhone asks you to pick it when you choose Save to Files. Leave it blank to hide the reminder.' }));
 
     // auto clear
     v.appendChild(h('div', { class: 'label', text: 'Clear sent gatherings' }));
