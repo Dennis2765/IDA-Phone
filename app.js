@@ -2,7 +2,7 @@
    Dec 7 2026. Everything stays on this device (IndexedDB) until it is shared as an encrypted package. */
 (function () {
   'use strict';
-  var APP_VERSION = '1.0.21 (Dec 8 2026)';
+  var APP_VERSION = '1.0.22 (Dec 8 2026)';
   var MB = 1024 * 1024;
   /* On a phone the main button is Share (email, Drive, Files...); on a computer it is Save, which asks for a folder. */
   var IS_PHONE = /Android|iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
@@ -1671,20 +1671,113 @@
   function screenHelp() {
     setTop(back('#/'), 'Help', null);
     var v = $('view'); v.className = 'help';
-    [['Pair once', 'In IDA open Paired Phones and choose Pair a Phone. On this phone, Settings, Pair with an IDA, and point the camera at the QR code. Send the small pairing package it makes to the computer and open it in IDA.'],
-     ['Gather', 'New gathering opens your pictures. Pick as many pictures and videos as you like. Add more later with Add; ones already in the gathering are skipped. The ✕ removes an item from the gathering, never from Photos.'],
-     ['Take picture with GPS', 'Opens the camera. Each picture you take gets today\'s date and, if you allow the app to use your location, where you are. Nothing is asked.'],
-     ['Already sent', 'The app remembers every picture and video it has sent, even after a gathering is cleared. Picking one again asks whether to skip it or add it anyway.'],
-     ['Documenting', 'Tap a picture in a gathering to give it a title, date, place, people and a story (type it, or tap the keyboard microphone to speak it). Previous and Next move through the pictures. Tap Event to make the gathering an event, from the lists or a new one: every picture and video in the gathering is then filed under that event in IDA. A new event\'s date and place fill in any picture left blank; pictures with their own date or place keep them. People and places you add here go to IDA with the send.'],
-     ['More than one event', 'Event on the gathering files every picture under one event. A picture can also go into other events of its own: on its page, under Events, tap Add to other events (for example Family Photos for the best picture of a birthday).'],
-     ['Quicker choosing', 'Add people lets you tick several at once: search Smith, tap each Smith, then Add. Categories work the same way. Every list remembers your last search, already typed in (start typing to replace it).'],
-     ['Face frames', 'On a picture\'s page, tap a person\'s name and choose Mark face in the picture. Tap the middle of their face, use Bigger or Smaller (or drag the box) until it fits, and Save. IDA gets the frame on that person. ⬚ after a name means the face is marked.'],
-     ['Recordings', 'On a picture\'s page (or a new event\'s page) tap Record the story, then Start, tell it, and Stop. The recording goes to IDA with the picture. Tap Speakers to say who is talking; ▶ plays it back. The first time, allow the microphone.'],
-     ['No date', 'A picture taken with Take Photo in the Add menu, and some pictures saved from messages or the web, have no date. The app asks if you just took them: Yes gives them today\'s date and, if you allow location, where you are. Items still marked No date get the import date in IDA and are marked Needs Date.'],
-     ['Send', 'Send picks the IDA and the package size. Make packages locks them so only that IDA can open them. Share each package (email, Drive, Files...) or save it. On the computer put them all in IDA\'s Exchange\\Incoming folder and open them in IDA. IDA waits until it has every package of a send.'],
-     ['Nothing is lost', 'Everything you pick is kept in this app on this phone until you clear it. On an iPhone, add the app to the Home Screen (Share, Add to Home Screen) so iOS keeps its storage.'],
-     ['Coming next', 'Documenting each picture (people, place, date, category, event, story), recordings and face frames.']].forEach(function (p) {
-      v.appendChild(h('h3', { text: p[0] })); v.appendChild(h('p', { text: p[1] }));
+    v.appendChild(h('p', { text: 'IDA Companion is the phone app for IDA. You gather pictures and videos on the phone, document them (who, where, when, the story), and send them to your IDA, which files them for you. Tap a topic to open it.' }));
+    /* Each topic: [title, what it is, [steps], tip]. */
+    var topics = [
+      ['Getting started: put the app on the Home Screen',
+        'The app lives at a web address. Adding it to the Home Screen makes it work like an ordinary app and keeps everything you gather safe on the phone.',
+        ['Open dennis2765.github.io/IDA-Phone in Safari (or Chrome).',
+         'Tap Share (the square with the arrow), then Add to Home Screen, then Add.',
+         'From now on, always open the app from its Home Screen icon.'],
+        'Do not delete the Home Screen icon: on an iPhone that also deletes the app\'s pairing and gatherings.'],
+      ['Pair the phone with your IDA (once)',
+        'Pairing lets the phone lock packages so only your IDA can open them.',
+        ['On the computer, in IDA: Exchange Center, Paired Phones, Pair a Phone. A QR code appears.',
+         'On the phone: Settings, Pair with an IDA. Point the camera at the QR code (or use Paste code). Allow the camera the first time.',
+         'Name the phone (for example "Dennis iPhone") and tap Pair.',
+         'Share the small pairing package to the computer (Drive or email). In IDA: Import, From my phone; when it says no send is waiting, choose Yes to look elsewhere and pick the pairing package. IDA says Phone paired.'],
+        'The QR code works for 15 minutes; if it runs out, choose Pair a Phone again.'],
+      ['Get your names, places, events and categories (lists file)',
+        'The lists let you pick people, places, events and categories from IDA instead of typing them.',
+        ['In IDA: Exchange Center, Paired Phones, choose the phone, Send lists. IDA makes a lists file.',
+         'Get the file to the phone (Drive or email) and save it in Files.',
+         'On the phone: Settings, Open lists file, and pick it. The app says how many names and places it read.'],
+        'When IDA says "Lists out of date" (on Paired Phones or the Import screen), send lists again. People, places and events you add on the phone can be used straight away; the next lists file carries them too.'],
+      ['Gather pictures and videos',
+        'A gathering is a group of pictures and videos you send together, for example one birthday.',
+        ['On the home screen tap + New gathering. Your Photos open.',
+         'Tick as many pictures and videos as you like, then Add.',
+         'Add more later with + Add. A picture already in the gathering is skipped.',
+         'Tap the gathering\'s name at the top to rename it.'],
+        'The ✕ on a picture removes it from the gathering only, never from Photos. Only MP4 and MOV videos can go to IDA; set the iPhone camera to Most Compatible (Settings, Camera, Formats).'],
+      ['Take a picture with GPS',
+        'Pictures taken inside the app keep the date and the place they were taken.',
+        ['Tap 📷 Take picture with GPS (on the home screen, or inside a gathering).',
+         'Take the picture and tap Use Photo.',
+         'The first time, allow the app to use your location.'],
+        'The camera choice inside + Add loses the date and place (iPhone removes them); the app then asks whether you just took it.'],
+      ['Document a picture',
+        'Each picture can have a title, date, place, categories, people, events, a written story and recordings.',
+        ['Open the gathering and tap the picture.',
+         'Type a Title. Fill in the Date (year, month, day; any part can be left blank).',
+         'Place: Choose a place, search, and tap it (or New place).',
+         'Categories: + Add categories, tick each one that fits, then Add.',
+         'People: + Add people, search (for example Smith), tick everyone in the picture, then Add. New person adds someone not in the lists.',
+         'Story: type it, or tap the microphone on the keyboard and speak.',
+         'Tap Next ▶ for the next picture, or Done.'],
+        'A green ✎ on a picture in the gathering means it has been documented. Every list remembers your last search.'],
+      ['Belongs to, and face frames',
+        'For each person on a picture you can say they own it (but are not in it), or mark where their face is.',
+        ['On the picture\'s page, tap the person\'s name.',
+         'Belongs to: choose Belongs to (owns or took it, not in the picture). The name turns yellow.',
+         'Face: choose Mark face in the picture. Tap the middle of their face, use + Bigger or − Smaller (or drag the box) until it fits, then Save.',
+         'To change or remove a face, tap the name again: Change face frame, then Save or No frame.'],
+        '⬚ after a name means the face is marked. Videos and "belongs to" people have no face frames.'],
+      ['Make a gathering an event',
+        'An event (a wedding, a trip, a birthday) groups pictures in IDA. Every picture and video in the gathering is filed under the event you choose.',
+        ['In the gathering, tap 📅 Event at the top.',
+         'Choose From the lists and pick the event, or New event.',
+         'For a new event, give it a Title, Date, Place and Story (and a recording if you like).',
+         'Tap Done.'],
+        'A new event\'s date and place fill in any picture left blank; a picture with its own date or place keeps it. A new event made here can be picked in later gatherings once this one is sent.'],
+      ['Put one picture in another event too',
+        'A picture can belong to more than one event, for example the best photo of a birthday also goes in Family Photos.',
+        ['Open the picture\'s page and find Events. The gathering\'s event shows in green.',
+         'Tap + Add to other events, tick the events, then Add.',
+         'Remove one with its ✕.'],
+        'Only the gathering\'s event fills in dates and places.'],
+      ['Record the story aloud',
+        'Keep someone\'s own voice telling the story of a picture or a new event.',
+        ['On the picture\'s page (or a new event\'s page), under Recordings, tap 🎙 Record the story.',
+         'Tap Start, tell the story, then tap Stop (up to 10 minutes). Allow the microphone the first time.',
+         'Tap Speakers to choose who is talking (more than one is fine).',
+         'Tap ▶ Play to listen; ✕ deletes it.'],
+        'A minute of talking is about 2.6 MB.'],
+      ['Send to IDA',
+        'Sending makes locked packages only your IDA can open. Email suits small sends; Cloud (Google Drive) suits big ones.',
+        ['In the gathering tap Send ›.',
+         'Choose the IDA and the size: Email (smaller pictures, 15 MB packages) or Cloud (full size, 250 MB packages). Tap Make packages.',
+         'Google Drive: tap Share (or Share all packages at once), then the Drive icon, then Upload. The packages go to My Drive.',
+         'Email: tap Share, then Mail, and send it to yourself. On the computer, save the attachment.',
+         'When every package is shared, the gathering shows Sent.'],
+        'The first time IDA looks for Drive packages, open one from G:\\My Drive (Import, From my phone, Yes to look elsewhere); after that IDA looks there by itself.'],
+      ['Import on the computer (IDA)',
+        'IDA brings in the whole send at once.',
+        ['In IDA: main menu, Import, From my phone. The top line says what is waiting.',
+         'IDA finds the packages in Downloads, Exchange Incoming or the folder it last used (for example G:\\My Drive), and offers each complete send.',
+         'If asked, review names and places: the candidate you click turns yellow; Use selected takes it.',
+         'IDA finishes with a summary. The package files are moved to Exchange Incoming.'],
+        'Open any one package of a send and IDA opens the rest of the set from the same folder.'],
+      ['Dates, duplicates and other checks',
+        'The app and IDA catch the usual slips.',
+        ['No date: a picture with no date of its own shows No date. If you just took it, answer Yes when asked; otherwise IDA gives it the import date, marks it Needs Date and notes it in the story (find these in Date Sequencing).',
+         'Already sent: picking a picture that went to IDA before asks Skip or Add anyway.',
+         'Duplicate in IDA: a picture IDA already has is imported but marked Needs Duplicate Review (Date Sequencing, Review: Duplicate).',
+         'HEVC videos: a video marked "IDA can\'t play" is in the iPhone\'s High Efficiency format; set the camera to Most Compatible for new ones.'],
+        ''],
+      ['Updating the app, and if something looks wrong',
+        'New versions arrive by themselves when the app is reopened.',
+        ['Close the app fully (swipe up and pause, then swipe it away) and open it again. Sometimes it takes two tries.',
+         'Settings shows the version at the bottom.',
+         'A picture that shows a question mark can no longer be read: remove it with ✕ and add it again from Photos.',
+         'Camera, microphone or location refused? iPhone Settings, Safari (or Chrome), and allow them.'],
+        'Everything you gather stays in the app on this phone until you clear it. Sent gatherings can be cleared by hand, or automatically (Settings, Clear sent gatherings).']
+    ];
+    topics.forEach(function (t) {
+      var d = h('details', { class: 'topic' }, [h('summary', { text: t[0] }), h('p', { text: t[1] })]);
+      if (t[2] && t[2].length) d.appendChild(h('ol', {}, t[2].map(function (st) { return h('li', { text: st }); })));
+      if (t[3]) d.appendChild(h('p', { class: 'tip', text: t[3] }));
+      v.appendChild(d);
     });
     setBottom([]);
     cleanup = function () { v.className = ''; };
