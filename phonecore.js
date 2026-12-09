@@ -49,7 +49,12 @@ var IDAPhone = (function () {
   /* The pairing QR text IDA shows: {"t":"IDA-PAIR-1","id","n","m","e","c","x"} */
   async function readPairing(text) {
     var p;
-    try { p = JSON.parse(String(text).trim()); } catch (e) { throw new Error('That is not IDA pairing text.'); }
+    /* The text may come from an emailed invitation: take what is between the first { and the last },
+       and drop line breaks the email may have added. */
+    var t = String(text), a = t.indexOf('{'), z = t.lastIndexOf('}');
+    if (a >= 0 && z > a) t = t.slice(a, z + 1);
+    t = t.replace(/[\r\n]+/g, '').replace(/[\u201c\u201d]/g, '"');
+    try { p = JSON.parse(t.trim()); } catch (e) { throw new Error('That is not IDA pairing text. Copy everything from { to }.'); }
     if (!p || p.t !== 'IDA-PAIR-1' || !p.id || !p.m || !p.e) throw new Error('That is not IDA pairing text.');
     var jwk = { kty: 'RSA', n: b64ToB64url(p.m), e: b64ToB64url(p.e), ext: true };
     var xml = '<RSAKeyValue><Modulus>' + p.m + '</Modulus><Exponent>' + p.e + '</Exponent></RSAKeyValue>';

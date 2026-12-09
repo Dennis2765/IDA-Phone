@@ -2,7 +2,7 @@
    Dec 7 2026. Everything stays on this device (IndexedDB) until it is shared as an encrypted package. */
 (function () {
   'use strict';
-  var APP_VERSION = '1.0.22 (Dec 8 2026)';
+  var APP_VERSION = '1.0.23 (Dec 8 2026)';
   var MB = 1024 * 1024;
   /* On a phone the main button is Share (email, Drive, Files...); on a computer it is Save, which asks for a folder. */
   var IS_PHONE = /Android|iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
@@ -1687,6 +1687,13 @@
          'Name the phone (for example "Dennis iPhone") and tap Pair.',
          'Share the small pairing package to the computer (Drive or email). In IDA: Import, From my phone; when it says no send is waiting, choose Yes to look elsewhere and pick the pairing package. IDA says Phone paired.'],
         'The QR code works for 15 minutes; if it runs out, choose Pair a Phone again.'],
+      ['Pair from far away (an invitation)',
+        'A relative far away can pair their phone with your IDA without bringing it to your computer.',
+        ['In IDA: Exchange Center, Paired Phones, Pair a Phone, and answer No to "Is the phone here with you?". IDA opens an email with the invitation; add their address and send it.',
+         'On their phone, in that email: press and hold on the pairing text (from { to }), select all of it, and Copy.',
+         'In the app: Settings, Pair with an IDA, Paste code, Use it. Name the phone and tap Pair.',
+         'They email the small pairing file back. In IDA: Import, From my phone, Yes to look elsewhere, and pick it. IDA says Phone paired.'],
+        'An invitation works for 7 days. A phone can be paired with more than one IDA: the first is its home IDA (it sends the lists); in the others it can still send pictures.'],
       ['Get your names, places, events and categories (lists file)',
         'The lists let you pick people, places, events and categories from IDA instead of typing them.',
         ['In IDA: Exchange Center, Paired Phones, choose the phone, Send lists. IDA makes a lists file.',
@@ -1762,7 +1769,7 @@
         'The app and IDA catch the usual slips.',
         ['No date: a picture with no date of its own shows No date. If you just took it, answer Yes when asked; otherwise IDA gives it the import date, marks it Needs Date and notes it in the story (find these in Date Sequencing).',
          'Already sent: picking a picture that went to IDA before asks Skip or Add anyway.',
-         'Duplicate in IDA: a picture IDA already has is imported but marked Needs Duplicate Review (Date Sequencing, Review: Duplicate).',
+         'Duplicate in IDA: a picture IDA already has is imported but marked Needs Duplicate Review (Date Sequencing, Review: Possible duplicates).',
          'HEVC videos: a video marked "IDA can\'t play" is in the iPhone\'s High Efficiency format; set the camera to Most Compatible for new ones.'],
         ''],
       ['Updating the app, and if something looks wrong',
