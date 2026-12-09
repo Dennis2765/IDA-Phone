@@ -2,7 +2,7 @@
    Dec 7 2026. Everything stays on this device (IndexedDB) until it is shared as an encrypted package. */
 (function () {
   'use strict';
-  var APP_VERSION = '1.0.23 (Dec 8 2026)';
+  var APP_VERSION = '1.0.24 (Dec 8 2026)';
   var MB = 1024 * 1024;
   /* On a phone the main button is Share (email, Drive, Files...); on a computer it is Save, which asks for a folder. */
   var IS_PHONE = /Android|iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
@@ -1676,7 +1676,7 @@
     var topics = [
       ['Getting started: put the app on the Home Screen',
         'The app lives at a web address. Adding it to the Home Screen makes it work like an ordinary app and keeps everything you gather safe on the phone.',
-        ['Open dennis2765.github.io/IDA-Phone in Safari (or Chrome).',
+        ['Open toolchestsoftware.github.io/IDA-Phone in Safari (or Chrome).',
          'Tap Share (the square with the arrow), then Add to Home Screen, then Add.',
          'From now on, always open the app from its Home Screen icon.'],
         'Do not delete the Home Screen icon: on an iPhone that also deletes the app\'s pairing and gatherings.'],

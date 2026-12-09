@@ -1,8 +1,8 @@
 IDA COMPANION - the phone app for IDA  (version 1.0.22, Dec 8 2026)
 ===================================================================
 
-The app:   https://dennis2765.github.io/IDA-Phone/   (open on the phone, Add to Home Screen)
-The files: https://github.com/Dennis2765/IDA-Phone   (upload changed files here)
+The app:   https://toolchestsoftware.github.io/IDA-Phone/   (open on the phone, Add to Home Screen)
+The files: https://github.com/ToolChestSoftware/IDA-Phone   (upload changed files here)
 The full step-by-step user guide is in the app itself: Help (top right of its home screen).
 
 What it does
