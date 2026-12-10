@@ -1,4 +1,4 @@
-IDA COMPANION - the phone app for IDA  (version 1.0.22, Dec 8 2026)
+IDA COMPANION - the phone app for IDA  (version 1.0.26, Dec 9 2026)
 ===================================================================
 
 The app:   https://toolchestsoftware.github.io/IDA-Phone/   (open on the phone, Add to Home Screen)
@@ -8,6 +8,9 @@ The full step-by-step user guide is in the app itself: Help (top right of its ho
 What it does
   - Pair with an IDA (QR code from IDA: Exchange Center > Paired Phones > Pair a Phone).
   - Lists file from IDA: names, places, events and categories to pick from.
+    The first IDA a phone pairs with is its Primary IDA, and the phone is that IDA's
+    Primary Phone. IDA sends lists ONLY to its Primary Phone; in any other IDA the
+    phone is a Secondary Phone (sends pictures, gets no lists, category 1 Undocumented).
   - Gatherings: pick many pictures and videos, or take pictures in the app (date and GPS kept).
     Pictures already sent before are recognised (Skip or Add anyway).
   - Documenting each picture: title, date, place, several categories, several people

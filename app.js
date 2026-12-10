@@ -2,7 +2,7 @@
    Dec 7 2026. Everything stays on this device (IndexedDB) until it is shared as an encrypted package. */
 (function () {
   'use strict';
-  var APP_VERSION = '1.0.25 (Dec 9 2026)';
+  var APP_VERSION = '1.0.26 (Dec 9 2026)';
   var MB = 1024 * 1024;
   /* On a phone the main button is Share (email, Drive, Files...); on a computer it is Save, which asks for a folder. */
   var IS_PHONE = /Android|iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
@@ -1179,7 +1179,7 @@
       summary.appendChild(h('div', { class: 'muted small-text', text: 'Pictures sent at ' + pxName + ' · ' + (made ? '' : 'about ') +
         mb(made ? made.sizes.reduce(function (a, b) { return a + b; }, 0) : total) + ' · ' + (made ? 'made ' : 'makes ') + plural(count, 'package') }));
       warn.innerHTML = '';
-      if (state.idaId !== id.home.appSourceId) warn.appendChild(h('div', { class: 'card warn small-text', text: 'This is not your Primary IDA, so there this phone is a Linked Phone: categories are not used (pictures get 1 Undocumented), and that IDA will match people and places in its own import review.' }));
+      if (state.idaId !== id.home.appSourceId) warn.appendChild(h('div', { class: 'card warn small-text', text: 'This is not your Primary IDA, so there this phone is a Secondary Phone: categories are not used (pictures get 1 Undocumented), and that IDA will match people and places in its own import review.' }));
       var big = items.filter(function (x) { return x.kind === 'video'; }).reduce(function (a, b) { return a + b.size; }, 0);
       var hv = items.filter(function (x) { return x.codec === 'hevc'; }).length;
       if (hv) warn.appendChild(h('div', { class: 'card warn small-text' }, [h('b', { text: plural(hv, 'video') + ' in a format IDA cannot play. ' }), HEVC_HELP]));
@@ -1394,7 +1394,7 @@
         foundBox.innerHTML = '';
         foundBox.appendChild(h('div', { class: 'card good' }, [h('h3', { text: 'Found: ' + ida.name }),
           h('div', { class: 'muted small-text', text: (ida.code ? 'Pairing code ' + ida.code + ' · ' : '') +
-            (isHome ? 'this will be your Primary IDA (this phone becomes its Primary Phone and gets its lists)' : 'another family member\'s IDA; this phone will be a Linked Phone there (your Primary IDA is ' + id.home.name + ')') + (already ? ' · paired before; pairing again refreshes it' : '') })]));
+            (isHome ? 'this will be your Primary IDA (this phone becomes its Primary Phone and gets its lists)' : 'another family member\'s IDA; this phone will be a Secondary Phone there (your Primary IDA is ' + id.home.name + ')') + (already ? ' · paired before; pairing again refreshes it' : '') })]));
         nameBox.hidden = false;
         if (!isHome) { homeChk.checked = false; nameBox.appendChild(homeRow); }
         setBottom([h('button', { class: 'btn', text: 'Paste code', onclick: pasteCode }), h('button', { class: 'btn primary', text: 'Pair', onclick: pairNow })]);
@@ -1542,7 +1542,7 @@
     idas.forEach(function (d) {
       var home = id.home && id.home.appSourceId === d.appSourceId;
       v.appendChild(h('div', { class: 'card' + (home ? ' soft' : '') }, [h('div', { class: 'row' }, [h('div', { class: 'grow' }, [
-        h('b', { text: d.name + (home ? ' (Primary IDA)' : ' (Linked)') }), h('div', { class: 'muted small-text', text: 'Paired ' + niceDate(d.paired) })]),
+        h('b', { text: d.name + (home ? ' (Primary IDA)' : ' (Secondary)') }), h('div', { class: 'muted small-text', text: 'Paired ' + niceDate(d.paired) })]),
         h('button', { class: 'small', text: 'Pairing package', onclick: async function () {
           try {
             var pk = await IDAPhone.pairingPackage(id, d);
@@ -1694,17 +1694,17 @@
          'On their phone, in that email: press and hold on the pairing text (from { to }), select all of it, and Copy.',
          'In the app: Settings, Pair with an IDA, Paste code, Use it. Name the phone and tap Pair.',
          'They email the small pairing file back. In IDA: Import, From my phone, Yes to look elsewhere, and pick it. IDA says Phone paired.'],
-        'An invitation works for 7 days. A phone can be paired with more than one IDA: the first is its Primary IDA (see Primary IDA, Primary Phone and Linked Phones).'],
-      ['Primary IDA, Primary Phone and Linked Phones',
-        'The first IDA this phone pairs with is its Primary IDA, and the phone is that IDA\'s Primary Phone. In any other IDA it pairs with, the phone is a Linked Phone.',
-        ['Lists: IDA sends its lists file (names, places, events and categories) ONLY to its Primary Phone. A Linked Phone never gets lists from that IDA, so this phone only ever has the lists of its Primary IDA.',
-         'Categories: only a Primary Phone\'s categories are used. Pictures a Linked Phone sends get category 1, Undocumented.',
-         'Pictures: a Linked Phone can still send pictures and videos; that IDA matches the people and places in its own import review.',
+        'An invitation works for 7 days. A phone can be paired with more than one IDA: the first is its Primary IDA (see Primary IDA, Primary Phone and Secondary Phones).'],
+      ['Primary IDA, Primary Phone and Secondary Phones',
+        'The first IDA this phone pairs with is its Primary IDA, and the phone is that IDA\'s Primary Phone. In any other IDA it pairs with, the phone is a Secondary Phone.',
+        ['Lists: IDA sends its lists file (names, places, events and categories) ONLY to its Primary Phone. A Secondary Phone never gets lists from that IDA, so this phone only ever has the lists of its Primary IDA.',
+         'Categories: only a Primary Phone\'s categories are used. Pictures a Secondary Phone sends get category 1, Undocumented.',
+         'Pictures: a Secondary Phone can still send pictures and videos; that IDA matches the people and places in its own import review.',
          'Settings, Paired IDAs, shows which IDA is your Primary IDA. When you pair with another IDA you can tick Make this my Primary IDA; the lists from the old one are then dropped.'],
-        'Example: on your own phone your IDA is the Primary IDA. A relative pairs their phone with your IDA too; for your IDA their phone is a Linked Phone, so it sends pictures but gets no lists from you.'],
+        'Example: on your own phone your IDA is the Primary IDA. A relative pairs their phone with your IDA too; for your IDA their phone is a Secondary Phone, so it sends pictures but gets no lists from you.'],
       ['Get your names, places, events and categories (lists file)',
-        'The lists let you pick people, places, events and categories from IDA instead of typing them. IDA sends lists only to its Primary Phone, so they always come from this phone\'s Primary IDA.',
-        ['In your Primary IDA: Exchange Center, Paired Phones, choose the phone (Kind: Primary Phone), Send lists. IDA makes a lists file. For a Linked Phone, IDA says it sends no lists.',
+        'The lists let you pick people, places, events and categories from IDA instead of typing them. ONLY a Primary Phone can receive lists. A phone that is already the Primary Phone of another IDA can still pair with this IDA, but only as a Secondary Phone, and this IDA will not send it lists. So the lists always come from this phone\'s Primary IDA.',
+        ['In your Primary IDA: Exchange Center, Paired Phones, choose the phone (Kind: Primary Phone), Send lists. IDA makes a lists file. For a Secondary Phone, IDA says it sends no lists.',
          'Get the file to the phone (Drive or email) and save it in Files.',
          'On the phone: Settings, Open lists file, and pick it. The app says how many names and places it read.'],
         'When IDA says "Lists out of date" (on Paired Phones or the Import screen), send lists again. People, places and events you add on the phone can be used straight away; the next lists file carries them too.'],

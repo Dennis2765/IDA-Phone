@@ -235,7 +235,7 @@ var IDAPhone = (function () {
 
   /* The description of a send (goes in every package of the set). send = {
        newNames [{gid, first, middle, last, maiden, suffix, born, died}], newPlaces [{gid, name}],
-       newCategories [{gid, name}]  (Primary Phone only; IDA ignores them from Linked Phones),
+       newCategories [{gid, name}]  (Primary Phone only; IDA ignores them from Secondary Phones),
        known {names [same fields as newNames], places [{gid, name}], events [{gid, title}]}  (entries from the lists, with
              their details, so IDA can still match them if the global ID is unknown there),
        events [{gid, title, date {year, month, day}, placeGid, story, recordings [{gid, file, speaker}]}]  (new events),
