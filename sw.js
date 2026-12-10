@@ -1,5 +1,5 @@
 /* IDA Phone offline cache. Change VERSION whenever any app file changes, so phones pick up the new files. */
-var VERSION = 'ida-phone-1.0.26';
+var VERSION = 'ida-phone-1.0.27';
 var FILES = ['./', 'index.html', 'app.css', 'app.js', 'media.js', 'phonecore.js', 'lib/jszip.min.js', 'lib/jsQR.js',
   'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
 self.addEventListener('install', function (e) {

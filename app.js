@@ -2,7 +2,7 @@
    Dec 7 2026. Everything stays on this device (IndexedDB) until it is shared as an encrypted package. */
 (function () {
   'use strict';
-  var APP_VERSION = '1.0.26 (Dec 9 2026)';
+  var APP_VERSION = '1.0.27 (Dec 9 2026)';
   var MB = 1024 * 1024;
   /* On a phone the main button is Share (email, Drive, Files...); on a computer it is Save, which asks for a folder. */
   var IS_PHONE = /Android|iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
@@ -1702,6 +1702,13 @@
          'Pictures: a Secondary Phone can still send pictures and videos; that IDA matches the people and places in its own import review.',
          'Settings, Paired IDAs, shows which IDA is your Primary IDA. When you pair with another IDA you can tick Make this my Primary IDA; the lists from the old one are then dropped.'],
         'Example: on your own phone your IDA is the Primary IDA. A relative pairs their phone with your IDA too; for your IDA their phone is a Secondary Phone, so it sends pictures but gets no lists from you.'],
+      ['Moving your Primary IDA to another IDA',
+        'For example: this phone was paired with a relative\'s IDA as its Primary Phone, and now you have your own IDA. Nothing needs to be deleted; it takes two steps.',
+        ['In your new IDA: Exchange Center, Paired Phones, Pair a Phone. In the app: Settings, Pair with an IDA, scan the code.',
+         'Tick Make this my Primary IDA, tap Pair, and import the pairing package in the new IDA. Then Send lists from the new IDA and open them here. The old IDA\'s lists are removed from the phone.',
+         'Tell the old IDA: Settings, Paired IDAs, Pairing package next to the old IDA. Send it to that computer; in that IDA choose Import, From my phone, pick it, and answer Yes to Pair it anyway?',
+         'On the old IDA\'s Paired Phones the phone now shows Secondary Phone.'],
+        'Do the last two steps before you send pictures to the old IDA. Until then it still treats this phone as its Primary Phone and would use categories that now come from your new IDA.'],
       ['Get your names, places, events and categories (lists file)',
         'The lists let you pick people, places, events and categories from IDA instead of typing them. ONLY a Primary Phone can receive lists. A phone that is already the Primary Phone of another IDA can still pair with this IDA, but only as a Secondary Phone, and this IDA will not send it lists. So the lists always come from this phone\'s Primary IDA.',
         ['In your Primary IDA: Exchange Center, Paired Phones, choose the phone (Kind: Primary Phone), Send lists. IDA makes a lists file. For a Secondary Phone, IDA says it sends no lists.',
