@@ -235,7 +235,7 @@ var IDAPhone = (function () {
 
   /* The description of a send (goes in every package of the set). send = {
        newNames [{gid, first, middle, last, maiden, suffix, born, died}], newPlaces [{gid, name}],
-       newCategories [{gid, name}]  (home phone only; IDA ignores them from other phones),
+       newCategories [{gid, name}]  (Primary Phone only; IDA ignores them from Linked Phones),
        known {names [same fields as newNames], places [{gid, name}], events [{gid, title}]}  (entries from the lists, with
              their details, so IDA can still match them if the global ID is unknown there),
        events [{gid, title, date {year, month, day}, placeGid, story, recordings [{gid, file, speaker}]}]  (new events),
@@ -339,9 +339,9 @@ var IDAPhone = (function () {
 
   /* Opens an IDA lists file: decrypt, check IDA's signature with the key from the QR code. */
   async function openLists(fileBytes, identity) {
-    if (!identity.home) throw new Error('This phone has no home IDA yet. Scan the pairing code first.');
+    if (!identity.home) throw new Error('This phone has no Primary IDA yet. Scan the pairing code first.');
     var opened = await decryptFromIda(fileBytes, identity);
-    if (String(opened.header.ExporterAppSourceID).toUpperCase() !== identity.home.appSourceId) throw new Error('This lists file was not made by this phone\'s home IDA.');
+    if (String(opened.header.ExporterAppSourceID).toUpperCase() !== identity.home.appSourceId) throw new Error('This lists file was not made by this phone\'s Primary IDA. An IDA sends lists only to its Primary Phone.');
     var zip = await JSZip.loadAsync(opened.zip);
     if (!zip.file('lists.xml') || !zip.file('lists.sig')) throw new Error('The lists file is incomplete.');
     var xmlBytes = await zip.file('lists.xml').async('uint8array');
