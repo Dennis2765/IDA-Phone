@@ -2,7 +2,7 @@
    Dec 7 2026. Everything stays on this device (IndexedDB) until it is shared as an encrypted package. */
 (function () {
   'use strict';
-  var APP_VERSION = '1.0.27 (Dec 9 2026)';
+  var APP_VERSION = '1.0.28 (Dec 10 2026)';
   var MB = 1024 * 1024;
   /* On a phone the main button is Share (email, Drive, Files...); on a computer it is Save, which asks for a folder. */
   var IS_PHONE = /Android|iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
@@ -446,6 +446,14 @@
   async function mine() { var m = (await kvGet('mine')) || { names: [], places: [] }; m.events = m.events || []; return m; }
   async function saveMine(m) { await kvSet('mine', m); }
   function U(gidText) { return String(gidText || '').toUpperCase(); }
+  /* Multi-pairing: an unlock from the Primary IDA that has not run out. */
+  function multiOk(id) { return !!(id && id.multipair && new Date(id.multipair.expires) > new Date()); }
+  function multiText(id) {
+    if (multiOk(id)) return 'Multi-pairing unlocked until ' + niceDate(id.multipair.expires) + '. This phone can pair with, and send to, other family members\' IDAs.';
+    if (id && id.multipair) return 'The multi-pairing unlock ran out on ' + niceDate(id.multipair.expires) + '. Ask for new lists from your Primary IDA (Send lists) to renew it.';
+    return 'Not unlocked: this phone pairs with one IDA, its Primary IDA. To send pictures to other family members\' IDAs too, the owner of your Primary IDA can give this phone a multi-pairing licence (Paired Phones, click Kind), then Send lists.';
+  }
+  var NEED_MULTI = 'This phone pairs with one IDA, its Primary IDA. Pairing with another IDA as well needs a multi-pairing licence: the owner of your Primary IDA gives it in Paired Phones (click Kind), then sends you new lists.';
   function personName(n) {
     return [n.first, n.middle, n.last].filter(Boolean).join(' ') + (n.maiden ? ' (' + n.maiden + ')' : '') + (n.suffix ? ' ' + n.suffix : '');
   }
@@ -1179,6 +1187,7 @@
       summary.appendChild(h('div', { class: 'muted small-text', text: 'Pictures sent at ' + pxName + ' · ' + (made ? '' : 'about ') +
         mb(made ? made.sizes.reduce(function (a, b) { return a + b; }, 0) : total) + ' · ' + (made ? 'made ' : 'makes ') + plural(count, 'package') }));
       warn.innerHTML = '';
+      if (state.idaId !== id.home.appSourceId && !multiOk(id)) warn.appendChild(h('div', { class: 'card warn small-text' }, [h('b', { text: 'Not unlocked for this IDA. ' }), NEED_MULTI]));
       if (state.idaId !== id.home.appSourceId) warn.appendChild(h('div', { class: 'card warn small-text', text: 'This is not your Primary IDA, so there this phone is a Secondary Phone: categories are not used (pictures get 1 Undocumented), and that IDA will match people and places in its own import review.' }));
       var big = items.filter(function (x) { return x.kind === 'video'; }).reduce(function (a, b) { return a + b.size; }, 0);
       var hv = items.filter(function (x) { return x.codec === 'hevc'; }).length;
@@ -1275,6 +1284,7 @@
     }
     async function makeNow() {
       var ida = id.idas.filter(function (x) { return x.appSourceId === state.idaId; })[0];
+      if (state.idaId !== id.home.appSourceId && !multiOk(id)) { toast(NEED_MULTI, null, null, 9000); return; }
       var p = presetOf(s, state.presetId);
       var prog = showProgress('Preparing pictures...');
       setBottom([h('button', { class: 'btn primary', text: 'Making packages...', disabled: true })]);
@@ -1391,12 +1401,14 @@
         cam.hidden = true;
         var already = id && id.idas && id.idas.some(function (d) { return d.appSourceId === ida.appSourceId; });
         var isHome = !id || !id.home || id.home.appSourceId === ida.appSourceId;
+        var needMulti = !isHome && !already && !multiOk(id);
         foundBox.innerHTML = '';
         foundBox.appendChild(h('div', { class: 'card good' }, [h('h3', { text: 'Found: ' + ida.name }),
           h('div', { class: 'muted small-text', text: (ida.code ? 'Pairing code ' + ida.code + ' · ' : '') +
             (isHome ? 'this will be your Primary IDA (this phone becomes its Primary Phone and gets its lists)' : 'another family member\'s IDA; this phone will be a Secondary Phone there (your Primary IDA is ' + id.home.name + ')') + (already ? ' · paired before; pairing again refreshes it' : '') })]));
         nameBox.hidden = false;
         if (!isHome) { homeChk.checked = false; nameBox.appendChild(homeRow); }
+        if (needMulti) foundBox.appendChild(h('div', { class: 'card warn small-text', text: NEED_MULTI + ' Or tick Make this my Primary IDA: this phone then moves to ' + ida.name + ' and stops sending to ' + id.home.name + '.' }));
         setBottom([h('button', { class: 'btn', text: 'Paste code', onclick: pasteCode }), h('button', { class: 'btn primary', text: 'Pair', onclick: pairNow })]);
       } catch (e) { toast(errText(e)); }
     }
@@ -1423,11 +1435,27 @@
           id.idas = [];
         }
         id.phoneName = name;
+        var isNew = !(id.idas || []).some(function (d) { return d.appSourceId === found.appSourceId; });
+        var moving = id.home && id.home.appSourceId !== found.appSourceId && homeChk.checked;
+        if (id.home && id.home.appSourceId !== found.appSourceId && isNew && !moving && !multiOk(id)) {
+          resultBox.innerHTML = ''; resultBox.appendChild(h('div', { class: 'card warn', text: NEED_MULTI }));
+          setBottom([h('button', { class: 'btn', text: 'Paste code', onclick: pasteCode }), h('button', { class: 'btn primary', text: 'Pair', onclick: pairNow })]);
+          return;
+        }
+        // Without an unlock, moving the Primary IDA ends the pairing with the old one(s).
+        if (moving && !multiOk(id)) {
+          if (!(await ask('Move to ' + found.name + '?', 'Without a multi-pairing licence this phone pairs with one IDA. ' + found.name +
+              ' becomes its Primary IDA, and it stops sending to ' + id.home.name + '.', 'Move', true))) {
+            setBottom([h('button', { class: 'btn', text: 'Paste code', onclick: pasteCode }), h('button', { class: 'btn primary', text: 'Pair', onclick: pairNow })]);
+            return;
+          }
+          id.idas = [];
+        }
         var entry = { appSourceId: found.appSourceId, name: found.name, jwk: found.jwk, xml: found.xml, fingerprint: found.fingerprint, code: found.code, paired: new Date().toISOString() };
         id.idas = (id.idas || []).filter(function (d) { return d.appSourceId !== entry.appSourceId; });
         id.idas.push(entry);
         if (!id.home || id.home.appSourceId === entry.appSourceId || homeChk.checked) {
-          if (id.home && id.home.appSourceId !== entry.appSourceId) { id.lists = null; delete id.listsVersion; }
+          if (id.home && id.home.appSourceId !== entry.appSourceId) { id.lists = null; delete id.listsVersion; delete id.multipair; }
           id.home = entry;
         }
         var pk = await IDAPhone.pairingPackage(id, found);
@@ -1562,6 +1590,10 @@
     v.appendChild(listsInput);
     if (id && id.lists) v.appendChild(h('p', { class: 'muted small-text', text: 'Lists from ' + niceDate(id.lists.version) + ': ' + plural(id.lists.names.length, 'name') + ', ' +
       plural(id.lists.places.length, 'place') + ', ' + plural(id.lists.events.length, 'event') + ', ' + plural(id.lists.categories.length, 'category', 'categories') + '.' }));
+    if (id && id.home) {
+      v.appendChild(h('div', { class: 'label', text: 'Multi-pairing' }));
+      v.appendChild(h('div', { class: 'card' + (multiOk(id) ? ' good' : ' soft') + ' small-text', text: multiText(id) }));
+    }
 
     // presets
     v.appendChild(h('div', { class: 'label', text: 'Package sizes' }));
@@ -1651,6 +1683,8 @@
         events: all('E', function (n) { return { gid: at(n, 'gid'), title: at(n, 'title') }; })
       };
       id.listsVersion = id.lists.version;
+      var hadMulti = !!id.multipair;
+      if (r.multipair) id.multipair = r.multipair; else delete id.multipair;
       await kvSet('identity', id);
       // People and places made on the phone that IDA now has come from the lists from now on.
       var m = await mine(), inN = {}, inP = {};
@@ -1658,7 +1692,8 @@
       m.names = m.names.filter(function (n) { return !inN[U(n.gid)]; }); m.places = m.places.filter(function (p) { return !inP[U(p.gid)]; });
       var inE = {}; id.lists.events.forEach(function (e) { inE[U(e.gid)] = 1; }); m.events = m.events.filter(function (e) { return !inE[U(e.gid)]; });
       await saveMine(m);
-      toast('Lists opened: ' + plural(id.lists.names.length, 'name') + ', ' + plural(id.lists.places.length, 'place') + '.');
+      toast('Lists opened: ' + plural(id.lists.names.length, 'name') + ', ' + plural(id.lists.places.length, 'place') + '.' +
+        (r.multipair ? ' Multi-pairing unlocked until ' + niceDate(r.multipair.expires) + '.' : (hadMulti ? ' Multi-pairing is no longer unlocked on this phone.' : '')), null, null, r.multipair || hadMulti ? 9000 : undefined);
       route();
     } catch (e) { toast('That lists file could not be opened: ' + errText(e), null, null, 9000); }
   }
@@ -1694,21 +1729,28 @@
          'On their phone, in that email: press and hold on the pairing text (from { to }), select all of it, and Copy.',
          'In the app: Settings, Pair with an IDA, Paste code, Use it. Name the phone and tap Pair.',
          'They email the small pairing file back. In IDA: Import, From my phone, Yes to look elsewhere, and pick it. IDA says Phone paired.'],
-        'An invitation works for 7 days. A phone can be paired with more than one IDA: the first is its Primary IDA (see Primary IDA, Primary Phone and Secondary Phones).'],
+        'An invitation works for 7 days. A phone pairs with one IDA, its Primary IDA. Pairing with other IDAs as well needs a multi-pairing licence (see Multi-pairing: sending to other family members\' IDAs).'],
       ['Primary IDA, Primary Phone and Secondary Phones',
         'The first IDA this phone pairs with is its Primary IDA, and the phone is that IDA\'s Primary Phone. In any other IDA it pairs with, the phone is a Secondary Phone.',
         ['Lists: IDA sends its lists file (names, places, events and categories) ONLY to its Primary Phone. A Secondary Phone never gets lists from that IDA, so this phone only ever has the lists of its Primary IDA.',
          'Categories: only a Primary Phone\'s categories are used. Pictures a Secondary Phone sends get category 1, Undocumented.',
          'Pictures: a Secondary Phone can still send pictures and videos; that IDA matches the people and places in its own import review.',
-         'Settings, Paired IDAs, shows which IDA is your Primary IDA. When you pair with another IDA you can tick Make this my Primary IDA; the lists from the old one are then dropped.'],
-        'Example: on your own phone your IDA is the Primary IDA. A relative pairs their phone with your IDA too; for your IDA their phone is a Secondary Phone, so it sends pictures but gets no lists from you.'],
+         'Settings, Paired IDAs, shows which IDA is your Primary IDA. When you pair with another IDA you can tick Make this my Primary IDA; the lists from the old one are then dropped.',
+         'A phone can only be a Secondary Phone somewhere if it holds a multi-pairing licence from its Primary IDA (see Multi-pairing).'],
+        'Example: on your own phone your IDA is the Primary IDA. With a multi-pairing licence your phone pairs with a relative\'s IDA too; there it is a Secondary Phone, so it sends pictures but gets no lists from them.'],
+      ['Multi-pairing: sending to other family members\' IDAs',
+        'Without a licence this phone pairs with one IDA, its Primary IDA. A multi-pairing licence lets it also pair with, and send pictures to, other family members\' IDAs. The licence belongs to your Primary IDA, which gives it to its own phones.',
+        ['Your Primary IDA buys licences: Main Menu, Register, Save registration request, sent to IDA support with the order. The activation file that comes back says how many phones it may unlock.',
+         'In your Primary IDA: Exchange Center, Paired Phones, click Kind on this phone\'s row and answer Yes. Kind reads Primary - Multi.',
+         'Still in Paired Phones: Send lists. The lists file carries this phone\'s unlock. Open it here (Settings, Open lists file); the app says Multi-pairing unlocked until a date a year away.',
+         'Now pair with the relative\'s IDA (Settings, Pair with an IDA). There this phone is a Secondary Phone.'],
+        'The unlock lasts a year and is renewed every time you open new lists from your Primary IDA. If the licence is taken back, the next lists file removes the unlock, and other IDAs stop accepting packages from this phone (they say Phone License Mismatch). Settings, Multi-pairing, shows where this phone stands.'],
       ['Moving your Primary IDA to another IDA',
-        'For example: this phone was paired with a relative\'s IDA as its Primary Phone, and now you have your own IDA. Nothing needs to be deleted; it takes two steps.',
+        'For example: this phone was paired with a relative\'s IDA as its Primary Phone, and now you have your own IDA.',
         ['In your new IDA: Exchange Center, Paired Phones, Pair a Phone. In the app: Settings, Pair with an IDA, scan the code.',
-         'Tick Make this my Primary IDA, tap Pair, and import the pairing package in the new IDA. Then Send lists from the new IDA and open them here. The old IDA\'s lists are removed from the phone.',
-         'Tell the old IDA: Settings, Paired IDAs, Pairing package next to the old IDA. Send it to that computer; in that IDA choose Import, From my phone, pick it, and answer Yes to Pair it anyway?',
-         'On the old IDA\'s Paired Phones the phone now shows Secondary Phone.'],
-        'Do the last two steps before you send pictures to the old IDA. Until then it still treats this phone as its Primary Phone and would use categories that now come from your new IDA.'],
+         'Tick Make this my Primary IDA and tap Pair. Without a multi-pairing licence the app asks first: the phone then moves to the new IDA and stops sending to the old one.',
+         'Import the pairing package in the new IDA. Then Send lists from the new IDA and open them here. The old IDA\'s lists (and any unlock it gave) are removed from the phone.'],
+        'The old IDA learns the change from the next package the phone sends it, and from then on treats it as a Secondary Phone (which needs a multi-pairing licence from the new IDA).'],
       ['Get your names, places, events and categories (lists file)',
         'The lists let you pick people, places, events and categories from IDA instead of typing them. ONLY a Primary Phone can receive lists. A phone that is already the Primary Phone of another IDA can still pair with this IDA, but only as a Secondary Phone, and this IDA will not send it lists. So the lists always come from this phone\'s Primary IDA.',
         ['In your Primary IDA: Exchange Center, Paired Phones, choose the phone (Kind: Primary Phone), Send lists. IDA makes a lists file. For a Secondary Phone, IDA says it sends no lists.',

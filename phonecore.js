@@ -1,7 +1,10 @@
 /* IDA phone core (test phone and future phone app).
    Builds phone packages in IDA's IDAENC01 layout and opens IDA lists files.
    Uses only Web Crypto plus JSZip (global JSZip). Dec 6 2026.
-   Dec 7: phone app additions (non-extractable keys, buildSetLazy). Package format unchanged. */
+   Dec 7: phone app additions (non-extractable keys, buildSetLazy). Package format unchanged.
+   Dec 10: multi-pairing. A lists file may carry this phone's unlock (multipair.* files, signed by
+   its Primary IDA). Every package says licence="multi" or "single" and, when multi, carries the
+   unlock files so the receiving IDA can check them. */
 var IDAPhone = (function () {
   'use strict';
   var subtle = (typeof crypto !== 'undefined' && crypto.subtle) ? crypto.subtle : null;
@@ -171,6 +174,7 @@ var IDAPhone = (function () {
       '\n           recipient="' + ida.appSourceId + '"' +
       '\n           phone="' + identity.phoneId + '" phoneName="' + xmlEsc(identity.phoneName) + '"' +
       '\n           home="' + (identity.home ? identity.home.appSourceId : '') + '"' +
+      ' licence="' + (identity.multipair ? 'multi' : 'single') + '"' +
       (identity.listsVersion ? ' listsVersion="' + xmlEsc(identity.listsVersion) + '"' : '') +
       '\n           set="' + opts.setId + '" part="' + opts.part + '" of="' + opts.of + '"' +
       (opts.pairingCode ? ' pairingCode="' + xmlEsc(opts.pairingCode) + '"' : '') + '/>';
@@ -187,7 +191,7 @@ var IDAPhone = (function () {
   async function buildPackage(identity, ida, opts) {
     need();
     var packageId = newGuid();
-    var fileList = opts.files || [];
+    var fileList = (opts.files || []).concat(multipairFiles(identity));
     var xmlBytes = enc.encode(await packageXml(identity, ida, packageId, opts, fileList));
     var signKey = identity.signKey || await subtle.importKey('jwk', identity.signPrivate, { name: 'RSA-PSS', hash: 'SHA-256' }, false, ['sign']);
     var sig = new Uint8Array(await subtle.sign({ name: 'RSA-PSS', saltLength: 32 }, signKey, xmlBytes));
@@ -332,6 +336,16 @@ var IDAPhone = (function () {
     return { setId: setId, count: groups.length };
   }
 
+  /* The multi-pairing unlock, exactly as the Primary IDA made it (empty when this phone has none).
+     [key, name in the lists file, path in a phone package] */
+  var MULTIPAIR_FILES = [['grant', 'multipair.grant.json', 'multipair/grant.json'], ['sig', 'multipair.grant.sig', 'multipair/grant.sig'],
+                         ['card', 'multipair.ida.card', 'multipair/ida.card'], ['licence', 'multipair.licence', 'multipair/licence']];
+  function multipairFiles(identity) {
+    var m = identity && identity.multipair;
+    if (!m) return [];
+    return MULTIPAIR_FILES.map(function (f) { return { path: f[2], bytes: enc.encode(m[f[0]]) }; });
+  }
+
   async function pairingPackage(identity, ida) {
     var setId = newGuid();
     return buildPackage(identity, ida, { kind: 'pairing', pairingCode: ida.code, setId: setId, part: 1, of: 1 });
@@ -349,7 +363,27 @@ var IDAPhone = (function () {
     var pss = await subtle.importKey('jwk', identity.home.jwk, { name: 'RSA-PSS', hash: 'SHA-256' }, false, ['verify']);
     var ok = await subtle.verify({ name: 'RSA-PSS', saltLength: 32 }, pss, sig, xmlBytes);
     if (!ok) throw new Error('The lists file signature is wrong. It was not made by your IDA, or it was changed.');
-    return { xml: dec.decode(xmlBytes), header: opened.header };
+    return { xml: dec.decode(xmlBytes), header: opened.header, multipair: await readUnlock(zip, identity, pss) };
+  }
+
+  /* The multi-pairing unlock in a lists file: null when there is none (the phone then drops any it has). */
+  async function readUnlock(zip, identity, pss) {
+    var m = {}, i, f, missing = 0;
+    for (i = 0; i < MULTIPAIR_FILES.length; i++) {
+      f = zip.file(MULTIPAIR_FILES[i][1]);
+      if (!f) { missing++; continue; }
+      m[MULTIPAIR_FILES[i][0]] = await f.async('string');
+    }
+    if (missing === MULTIPAIR_FILES.length) return null;
+    if (missing) throw new Error('The multi-pairing unlock in this lists file is incomplete.');
+    var grantBytes = enc.encode(m.grant);
+    var ok = await subtle.verify({ name: 'RSA-PSS', saltLength: 32 }, pss, b64ToBytes(m.sig), grantBytes);
+    if (!ok) throw new Error('The multi-pairing unlock is not signed by your Primary IDA.');
+    var g = JSON.parse(m.grant);
+    if (String(g.PhoneID).toUpperCase() !== String(identity.phoneId).toUpperCase()) throw new Error('This multi-pairing unlock was made for another phone.');
+    if (String(g.IDA).toUpperCase() !== identity.home.appSourceId) throw new Error('This multi-pairing unlock was not made by this phone\'s Primary IDA.');
+    m.expires = g.ExpiresUtc;
+    return m;
   }
 
   return {
